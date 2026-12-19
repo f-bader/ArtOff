@@ -59,7 +59,34 @@ Wait for this message before you allow other computers to reach the sensor.
 Ingestion verified. The Sentinel callback rule is deployed.
 ```
 
-The default site address is `https://127.0.0.1:8443/`. Only the Docker host can reach it. Setup creates a self-signed certificate for this local address.
+The default site address is `https://127.0.0.1:8443/`. Only the Docker host can reach it. Setup creates a self-signed certificate for this address.
+
+## Select a sign-in theme
+
+The default page is the current Operations portal. Choose one theme when you run setup.
+
+| Theme | Page |
+|---|---|
+| `default` | Operations portal |
+| `vsphere` | VMware vSphere sign-in |
+| `owa` | Exchange Admin Center style sign-in |
+| `gitlab` | GitLab Community Edition sign-in |
+| `github-enterprise` | GitHub Enterprise access token screen |
+| `adfs` | Organizational account sign-in |
+
+```powershell
+pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -Theme 'gitlab'
+```
+
+Run setup again with another `-Theme` value to change the page. Later setup runs keep the selected theme unless you specify another one. The intent callback and Sentinel event format stay the same. The alternate pages display sign-in controls, but the controls do not submit usernames, passwords, or tokens.
+
+To see all six pages without Azure or Docker, install Node.js 24 or newer and generate the local preview gallery.
+
+```powershell
+node ./preview.mjs
+```
+
+Open `preview/index.html` in a browser. Each card also links to a full-page preview.
 
 If host detection fails, give setup the Azure resource ID. This example gets the ID of an Azure VM.
 
@@ -70,9 +97,19 @@ pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -H
 
 ## Make the site available to visitors
 
-Choose a hostname that visitors can resolve. Get a trusted certificate and an unencrypted PEM key for that hostname. Choose the host interface that will accept connections.
+Choose a hostname that visitors can resolve and the host interface that will accept connections. Set `-PublicUrl` to the address visitors will use. Without certificate files, setup creates a self-signed certificate whose name matches that URL's hostname. Clients must trust that certificate separately.
 
-Run setup again with those values.
+If you have a certificate for the hostname and an unencrypted PEM key, supply both files instead. Setup checks that the certificate matches the URL.
+
+Run setup again with those values. This command generates a self-signed certificate for `canary.example.com`.
+
+```powershell
+pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
+  -SensorId 'office-01' -BindAddress '10.20.30.40' -Port 443 `
+  -PublicUrl 'https://canary.example.com'
+```
+
+To use your own certificate, supply the matching PEM certificate and key instead.
 
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
@@ -82,6 +119,8 @@ pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
 ```
 
 `PublicUrl` is the address in the first response. It must lead visitors back to this sensor. The certificate must match its hostname. Limit access to the intended network with your host firewall. Repeat this setup command when you renew the certificate.
+
+Setup reuses the installed certificate while it matches `PublicUrl`. If the URL hostname changes and you do not supply a replacement certificate, setup generates a new self-signed certificate for the new hostname.
 
 The sensor logs the IP address of its direct network peer. A reverse proxy or NAT can change that address. Check the observed source IP before you use it in an investigation.
 

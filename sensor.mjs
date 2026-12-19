@@ -61,7 +61,7 @@ const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, (re
     if (!id) return res.writeHead(503).end();
     res.setHeader('X-Event-Id', id);
     res.setHeader('Content-Type', callback ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8');
-    res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl));
+    res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme));
   } catch {
     console.error('Event storage failed');
     res.writeHead(503).end();

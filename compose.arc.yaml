@@ -46,6 +46,7 @@ services:
     volumes:
       - ./sensor.mjs:/app/sensor.mjs:ro
       - ./payload.mjs:/app/payload.mjs:ro
+      - ./themes.mjs:/app/themes.mjs:ro
       - ./index.html:/app/index.html:ro
       - ./.canary/config.json:/app/config.json:ro
       - /var/opt/azcmagent/tokens:/var/opt/azcmagent/tokens:ro

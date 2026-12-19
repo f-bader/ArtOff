@@ -8,6 +8,7 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$')][string]$SensorId = [Environment]::MachineName,
     [ipaddress]$BindAddress = '127.0.0.1',
     [ValidateRange(1,65535)][int]$Port = 8443,
+    [ValidateSet('default','vsphere','owa','gitlab','github-enterprise','adfs')][string]$Theme,
     [uri]$PublicUrl,
     [string]$CertificateFile,
     [string]$KeyFile
@@ -72,22 +73,36 @@ function Write-SensorFile([string]$Name, [string]$Value) {
 }
 
 function Set-SiteCertificate {
+    $siteHost = ([uri]$advertised).IdnHost
     if ($CertificateFile) {
         $pair = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($CertificateFile, $KeyFile)
-        $pair.Dispose()
+        try {
+            if (!$pair.MatchesHostname($siteHost)) { throw "The supplied certificate does not match $siteHost." }
+        } finally { $pair.Dispose() }
         Write-SensorFile site.crt ([IO.File]::ReadAllText($CertificateFile))
         Write-SensorFile site.key ([IO.File]::ReadAllText($KeyFile))
         return
     }
-    if ((Test-Path .canary/site.crt) -and (Test-Path .canary/site.key)) { return }
+    $installedCert = Join-Path $state 'site.crt'
+    $installedKey = Join-Path $state 'site.key'
+    if ((Test-Path -LiteralPath $installedCert) -and (Test-Path -LiteralPath $installedKey)) {
+        $existing = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($installedCert, $installedKey)
+        $matches = $existing.MatchesHostname($siteHost)
+        $oldLocalCertificate = $existing.Subject -eq 'CN=localhost' -and $existing.Issuer -eq $existing.Subject -and $siteHost -ne 'localhost'
+        $existing.Dispose()
+        if ($matches -and !$oldLocalCertificate) { return }
+    }
     $rsa = [Security.Cryptography.RSA]::Create(2048)
     $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
-        'CN=localhost', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        "CN=$siteHost", $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
         [Security.Cryptography.RSASignaturePadding]::Pkcs1)
     $names = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-    $names.AddDnsName('localhost')
-    $names.AddIpAddress([ipaddress]::Loopback)
-    if (!$BindAddress.Equals([ipaddress]::Any) -and !$BindAddress.Equals([ipaddress]::Loopback)) {
+    $siteAddress = $null
+    if ([ipaddress]::TryParse($siteHost, [ref]$siteAddress)) { $names.AddIpAddress($siteAddress) }
+    else { $names.AddDnsName($siteHost) }
+    if ($siteHost -ne 'localhost') { $names.AddDnsName('localhost') }
+    if ($siteHost -ne '127.0.0.1') { $names.AddIpAddress([ipaddress]::Loopback) }
+    if (!$BindAddress.Equals([ipaddress]::Any) -and !$BindAddress.Equals([ipaddress]::Loopback) -and !$BindAddress.Equals($siteAddress)) {
         $names.AddIpAddress($BindAddress)
     }
     $request.CertificateExtensions.Add($names.Build())
@@ -126,6 +141,8 @@ try {
         icacls.exe $state /inheritance:r /grant:r "*${userSid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' | Out-Null
     } else { chmod 700 $state }
     $saved = if (Test-Path .canary/config.json) { Get-Content .canary/config.json -Raw | ConvertFrom-Json }
+    $selectedTheme = if ($PSBoundParameters.ContainsKey('Theme')) { $Theme } elseif ($saved.theme) { $saved.theme } else { 'default' }
+    $advertised = if ($PublicUrl) { $PublicUrl.AbsoluteUri.TrimEnd('/') } elseif ($saved.publicUrl) { $saved.publicUrl } else { "https://${BindAddress}:$Port" }
     Set-SiteCertificate
     if ($env:BIND_ADDRESS -or $env:HTTPS_PORT) { throw 'Unset BIND_ADDRESS and HTTPS_PORT so they cannot override the setup parameters.' }
     $account = if (!$LocalOnly) { Invoke-AzureJson account show }
@@ -147,8 +164,7 @@ try {
     }
     docker @compose config --quiet
     docker @compose pull
-    $advertised = if ($PublicUrl) { $PublicUrl.AbsoluteUri.TrimEnd('/') } elseif ($saved.publicUrl) { $saved.publicUrl } else { "https://${BindAddress}:$Port" }
-    $config = @{ mode = $mode; sensorId = $SensorId; publicUrl = $advertised }
+    $config = @{ mode = $mode; sensorId = $SensorId; publicUrl = $advertised; theme = $selectedTheme }
     if (!$LocalOnly) {
         $ws = Invoke-AzureJson monitor log-analytics workspace show --resource-group $ResourceGroup --workspace-name $Workspace
         if ($saved.workspaceId -and $saved.workspaceId -ne $ws.id) { throw 'This directory is already associated with another workspace.' }
