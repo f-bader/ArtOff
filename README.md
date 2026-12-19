@@ -73,6 +73,13 @@ The default page is the current Operations portal. Choose one theme when you run
 | `gitlab` | GitLab Community Edition sign-in |
 | `github-enterprise` | GitHub Enterprise access token screen |
 | `adfs` | Organizational account sign-in |
+| `ilo6` | HPE iLO 6 sign-in |
+| `ilo2` | HP Integrated Lights-Out 2 sign-in |
+| `idrac9` | Dell iDRAC 9 sign-in |
+| `idrac8` | Dell iDRAC 8 sign-in |
+| `citrix` | Citrix Gateway sign-in |
+| `fortinet` | Fortinet sign-in |
+| `f5` | F5 BIG-IP Configuration Utility sign-in |
 
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -Theme 'gitlab'
@@ -80,7 +87,7 @@ pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -T
 
 Run setup again with another `-Theme` value to change the page. Later setup runs keep the selected theme unless you specify another one. The intent callback and Sentinel event format stay the same. The alternate pages display sign-in controls, but the controls do not submit usernames, passwords, or tokens.
 
-To see all six pages without Azure or Docker, install Node.js 24 or newer and generate the local preview gallery.
+To see all pages without Azure or Docker, install Node.js 24 or newer and generate the local preview gallery.
 
 ```powershell
 node ./preview.mjs

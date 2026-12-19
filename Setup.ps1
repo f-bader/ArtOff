@@ -8,7 +8,7 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$')][string]$SensorId = [Environment]::MachineName,
     [ipaddress]$BindAddress = '127.0.0.1',
     [ValidateRange(1,65535)][int]$Port = 8443,
-    [ValidateSet('default','vsphere','owa','gitlab','github-enterprise','adfs')][string]$Theme,
+    [ValidateSet('default','vsphere','owa','gitlab','github-enterprise','adfs','ilo6','ilo2','idrac9','idrac8','citrix','fortinet','f5')][string]$Theme,
     [uri]$PublicUrl,
     [string]$CertificateFile,
     [string]$KeyFile
