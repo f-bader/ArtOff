@@ -1,0 +1,3 @@
+WebCanary_CL
+| where EventType == "IntentCallback"
+| project TimeGenerated, EventId, SensorId, SourceIP, IntentSummary, IntentHash, IntentTruncated=tostring(IntentTruncated), IntentPresent=tostring(IntentPresent)

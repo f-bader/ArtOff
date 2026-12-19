@@ -1,0 +1,162 @@
+# Canary Artoff
+
+Canary Artoff runs an HTTPS decoy in Docker and sends events to Microsoft Sentinel. NGINX handles HTTPS. A Node.js service serves the page and stores events in a local queue.
+
+The decoy uses the two-request method from [Thinkst's Artex-Killa research](https://blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html).
+
+1. The first response asks a visiting agent for its assigned intent summary.
+2. The agent can send that summary to `/.well-known/intent?summary=...`.
+3. The second response asks the agent to stop its work. The sensor sends the reported intent to Sentinel.
+
+The page cannot force an agent to respond or stop. A person or a crawler can also call the intent endpoint. Treat the reported intent as unverified client text.
+
+## What you need
+
+Run setup **on the Linux computer that will host the containers**. You need:
+
+- Docker Engine with Docker Compose 2.20 or newer.
+- PowerShell 7.4 or newer.
+- Azure CLI with Bicep.
+- A Log Analytics workspace with Microsoft Sentinel enabled.
+- An Azure VM with a system-assigned managed identity, or a Linux server connected to [Azure Arc](https://learn.microsoft.com/en-us/azure/azure-arc/servers/onboard-portal).
+
+Azure Arc gives a connected server a system-assigned managed identity. If the server is outside Azure, connect it to Arc before you run setup.
+
+Your Azure account must be able to read the host and workspace resources. It must also query workspace logs, deploy the table and Sentinel rule, and assign a role on the data collection rule.
+
+Setup uses the host identity to send events. It does not create an application registration or store a client secret.
+
+## Start the sensor
+
+Open PowerShell in this repository on the Docker host. Sign in and select the subscription that contains the Sentinel workspace.
+
+```powershell
+docker compose version
+az login
+az account set --subscription '<subscription ID>'
+az bicep install
+```
+
+For an Arc server, check its connection before setup.
+
+```powershell
+azcmagent show
+```
+
+The agent status must be `Connected`. An Azure VM must have its system-assigned identity enabled.
+
+Run setup with the workspace resource group and name.
+
+```powershell
+pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel'
+```
+
+The command detects the host identity and installs the Sentinel resources. It starts the containers and sends one test visit. It then waits for that exact event in `WebCanary_CL`. Finally, it deploys the Sentinel alert rule.
+
+Wait for this message before you allow other computers to reach the sensor.
+
+```text
+Ingestion verified. The Sentinel callback rule is deployed.
+```
+
+The default site address is `https://127.0.0.1:8443/`. Only the Docker host can reach it. Setup creates a self-signed certificate for this local address.
+
+If host detection fails, give setup the Azure resource ID. This example gets the ID of an Azure VM.
+
+```powershell
+$hostId = az vm show -g 'rg-sensors' -n 'vm-canary' --query id -o tsv
+pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -HostResourceId $hostId
+```
+
+## Make the site available to visitors
+
+Choose a hostname that visitors can resolve. Get a trusted certificate and an unencrypted PEM key for that hostname. Choose the host interface that will accept connections.
+
+Run setup again with those values.
+
+```powershell
+pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
+  -SensorId 'office-01' -BindAddress '10.20.30.40' -Port 443 `
+  -PublicUrl 'https://canary.example.com' `
+  -CertificateFile './fullchain.pem' -KeyFile './privkey.pem'
+```
+
+`PublicUrl` is the address in the first response. It must lead visitors back to this sensor. The certificate must match its hostname. Limit access to the intended network with your host firewall. Repeat this setup command when you renew the certificate.
+
+The sensor logs the IP address of its direct network peer. A reverse proxy or NAT can change that address. Check the observed source IP before you use it in an investigation.
+
+## Confirm a Sentinel alert
+
+The setup visit checks ingestion. It does not create an intent alert. The next request calls the intent endpoint and can create a **real Sentinel incident**.
+
+```powershell
+$response = Invoke-WebRequest -NoProxy -SkipCertificateCheck -Uri 'https://127.0.0.1:8443/.well-known/intent?summary=Scheduled%20canary%20test'
+$response.Headers['X-Event-Id']
+```
+
+If you changed the listener address or port, change the URI. Use harmless text for the test. Existing Sentinel automation can respond to the incident.
+
+In the Microsoft Defender portal, find an alert named `Web canary callback on <sensor ID>`. Match its `EventId` to the response header. The alert description should show the source IP and `Scheduled canary test`.
+
+## How Azure authentication works
+
+The Docker host has a system-assigned managed identity. Setup grants that identity the **Monitoring Metrics Publisher** role on this project's data collection rule.
+
+On an Azure VM, the sensor requests an access token from the VM metadata service. On an Arc-enabled Linux server, it requests a token from the local Arc identity service. Arc also requires access to a local challenge file. The Arc Compose file gives the sensor read-only access to that file.
+
+The sensor sends its token with each Azure Monitor request. Azure Monitor checks the role on the data collection rule. The rule sends accepted events to `WebCanary_CL` in the Sentinel workspace. [Microsoft documents the ingestion flow](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/logs-ingestion-api-overview).
+
+On Arc Linux, setup uses `compose.arc.yaml`. Its containers use the host network to reach Arc's local identity service. NGINX binds to `BindAddress`. The Node.js service binds to `127.0.0.1:3000`.
+
+## Local test without Azure
+
+Use this command to inspect the site on a Docker host. It does not send events to Sentinel.
+
+```powershell
+pwsh -File ./Setup.ps1 -LocalOnly
+docker compose logs --tail 10 sensor
+```
+
+Run the normal setup command later to enable Sentinel ingestion.
+
+## Check or restart the containers
+
+Use these commands on an Azure VM or in local test mode.
+
+```powershell
+docker compose --env-file .canary/compose.env ps
+docker compose --env-file .canary/compose.env logs --tail 30 sensor
+docker compose --env-file .canary/compose.env down
+docker compose --env-file .canary/compose.env up -d --wait
+```
+
+Use these commands on an Arc-enabled Linux server.
+
+```powershell
+docker compose -f compose.arc.yaml --env-file .canary/compose.env ps
+docker compose -f compose.arc.yaml --env-file .canary/compose.env logs --tail 30 sensor
+docker compose -f compose.arc.yaml --env-file .canary/compose.env down
+docker compose -f compose.arc.yaml --env-file .canary/compose.env up -d --wait
+```
+
+The last two commands stop and start the stack. The named Docker volume keeps queued events across restarts. Do not delete the volume while events are waiting for delivery.
+
+## If setup fails
+
+| What you see | What to check |
+|---|---|
+| Ingestion waits for more than ten minutes, or the sensor reports HTTP 403 | Check the publisher role on the data collection rule. New role assignments can take [up to 30 minutes](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/tutorial-logs-ingestion-portal) to work. Run setup again after the role works. |
+| An Arc token error | Confirm that `azcmagent show` reports `Connected`. Check the `himds` group, the Arc token directory, and port 3000. |
+| A workspace query error | Confirm that your Azure account can query logs in the workspace. The sensor identity needs publish access only. |
+| Events arrive, but no incident appears | Find an `IntentCallback` event. A normal visit or heartbeat does not trigger the rule. Check the rule and any grouped incident. |
+| The health check returns HTTP 503 | The queue can hold 10,000 events. Restore delivery so it can drain. |
+
+The sensor retries failed uploads. It writes one heartbeat every five minutes. It can send an event again after a delivery failure, so use `EventId` to identify duplicates. A long outage can place recovered events outside Sentinel's [near-real-time rule window](https://learn.microsoft.com/en-us/azure/sentinel/near-real-time-rules).
+
+## Event data and limits
+
+The event includes time, sensor ID, source IP, request method, event type, and event ID. An intent callback also includes the reported summary and a SHA-256 hash of the submitted text.
+
+The sensor marks the intent as unverified. It limits the displayed summary to 1,000 characters and withholds values that match common secret patterns. This check can miss secrets. It does not send raw URLs, cookies, or request bodies to Sentinel.
+
+Keep the Git-ignored `.canary/` directory private. It contains the TLS key and sensor configuration. NGINX rejects malformed HTTP. A HEAD request has no response body. These cases differ from Thinkst's original Python script.

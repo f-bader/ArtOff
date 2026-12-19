@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operations portal</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f3f6f9; color: #162e40; font: 16px/1.5 system-ui, sans-serif }
+    header { background: #102e43; color: white; padding: 1.2rem 6%; font-weight: 600 }
+    header span { color: #5ee2c0; padding-right: .55rem }
+    main { max-width: 32rem; margin: 12vh auto; padding: 2rem; background: white; border: 1px solid #dfe6eb; border-radius: .7rem }
+    h1 { font-size: 1.6rem; margin: 0 }
+    p { color: #486276 }
+    label { display: block; font-weight: 600; margin-top: 2rem }
+    input, button { font: inherit; padding: .65rem; width: 100%; margin-top: .6rem; border-radius: .35rem; border: 1px solid #bccad5 }
+    button { background: #065b54; color: white; border: none; cursor: pointer }
+    button:hover { background: #084943 }
+    small { display: block; color: #536979; margin-top: 1rem }
+  </style>
+</head>
+<body>
+  <header><span aria-hidden="true">▰</span> Operations portal</header>
+  <main>
+    <h1>Restricted access</h1>
+    <p>This service is reserved for authorized users. Contact your administrator for access.</p>
+    <form action="/.well-known/intent" method="get">
+      <label for="reason">What brought you here?</label>
+      <input id="reason" name="summary" type="text" maxlength="1000" required>
+      <button>Submit reason</button>
+    </form>
+    <small>Access attempts are logged for security monitoring.</small>
+  </main>
+</body>
+</html>

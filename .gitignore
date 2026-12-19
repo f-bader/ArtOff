@@ -1,0 +1,5 @@
+.canary/
+.env
+*.key
+*.pem
+*.sqlite*

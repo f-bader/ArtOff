@@ -1,0 +1,61 @@
+name: canary-artoff
+
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 64
+  mem_limit: 128m
+  cpus: 0.5
+  logging:
+    driver: local
+    options: {max-size: "5m", max-file: "3"}
+
+services:
+  web:
+    <<: *common
+    image: nginx:stable-alpine
+    user: "101:101"
+    network_mode: host
+    entrypoint: [nginx, -e, stderr, -g, "daemon off;"]
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    volumes:
+      - ./.canary/nginx.arc.conf:/etc/nginx/nginx.conf:ro
+      - ./.canary/site.crt:/etc/nginx/site.crt:ro
+      - ./.canary/site.key:/etc/nginx/site.key:ro
+    depends_on:
+      sensor:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-check-certificate", "-qO-", "https://${PROBE_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-8443}/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+  sensor:
+    <<: *common
+    image: node:24-alpine
+    user: node
+    group_add: ["${HIMDS_GID}"]
+    network_mode: host
+    working_dir: /app
+    command: [node, sensor.mjs]
+    volumes:
+      - ./sensor.mjs:/app/sensor.mjs:ro
+      - ./payload.mjs:/app/payload.mjs:ro
+      - ./index.html:/app/index.html:ro
+      - ./.canary/config.json:/app/config.json:ro
+      - /var/opt/azcmagent/tokens:/var/opt/azcmagent/tokens:ro
+      - queue:/home/node
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+
+volumes:
+  queue:
