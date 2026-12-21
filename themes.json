@@ -1,0 +1,15 @@
+[
+  "default",
+  "vsphere",
+  "owa",
+  "gitlab",
+  "github-enterprise",
+  "adfs",
+  "ilo6",
+  "ilo2",
+  "idrac9",
+  "idrac8",
+  "citrix",
+  "fortinet",
+  "f5"
+]

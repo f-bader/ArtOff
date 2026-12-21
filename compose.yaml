@@ -15,7 +15,7 @@ x-common: &common
 services:
   web:
     <<: *common
-    image: nginx:stable-alpine
+    image: nginx:1.28-alpine
     user: "101:101"
     entrypoint: [nginx, -e, stderr, -g, "daemon off;"]
     ports:
@@ -46,6 +46,7 @@ services:
       - ./sensor.mjs:/app/sensor.mjs:ro
       - ./payload.mjs:/app/payload.mjs:ro
       - ./themes.mjs:/app/themes.mjs:ro
+      - ./themes.json:/app/themes.json:ro
       - ./index.html:/app/index.html:ro
       - ./.canary/config.json:/app/config.json:ro
       - queue:/home/node

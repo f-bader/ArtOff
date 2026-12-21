@@ -15,8 +15,8 @@ x-common: &common
 services:
   web:
     <<: *common
-    image: nginx:stable-alpine
-    user: "101:101"
+    image: nginx:1.28-alpine
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID, CHOWN]
     network_mode: host
     entrypoint: [nginx, -e, stderr, -g, "daemon off;"]
     tmpfs:
@@ -39,7 +39,7 @@ services:
     <<: *common
     image: node:24-alpine
     user: node
-    group_add: ["${HIMDS_GID}"]
+    group_add: ["${HIMDS_GID:?Run setup first or pass --env-file .canary/compose.env}"]
     network_mode: host
     working_dir: /app
     command: [node, sensor.mjs]
@@ -47,6 +47,7 @@ services:
       - ./sensor.mjs:/app/sensor.mjs:ro
       - ./payload.mjs:/app/payload.mjs:ro
       - ./themes.mjs:/app/themes.mjs:ro
+      - ./themes.json:/app/themes.json:ro
       - ./index.html:/app/index.html:ro
       - ./.canary/config.json:/app/config.json:ro
       - /var/opt/azcmagent/tokens:/var/opt/azcmagent/tokens:ro

@@ -15,7 +15,7 @@ The page cannot force an agent to respond or stop. A person or a crawler can als
 Run setup **on the Linux computer that will host the containers**. You need:
 
 - Docker Engine with Docker Compose 2.20 or newer.
-- PowerShell 7.4 or newer.
+- Either `bash` with `openssl`, `curl`, and `python3` (for `./setup.sh`), or PowerShell 7.4+ (for `./Setup.ps1`).
 - Azure CLI with Bicep.
 - A Log Analytics workspace with Microsoft Sentinel enabled.
 - An Azure VM with a system-assigned managed identity, or a Linux server connected to [Azure Arc](https://learn.microsoft.com/en-us/azure/azure-arc/servers/onboard-portal).
@@ -28,9 +28,9 @@ Setup uses the host identity to send events. It does not create an application r
 
 ## Start the sensor
 
-Open PowerShell in this repository on the Docker host. Sign in and select the subscription that contains the Sentinel workspace.
+Open a shell in this repository on the Docker host. Sign in and select the subscription that contains the Sentinel workspace.
 
-```powershell
+```bash
 docker compose version
 az login
 az account set --subscription '<subscription ID>'
@@ -39,13 +39,17 @@ az bicep install
 
 For an Arc server, check its connection before setup.
 
-```powershell
+```bash
 azcmagent show
 ```
 
 The agent status must be `Connected`. An Azure VM must have its system-assigned identity enabled.
 
-Run setup with the workspace resource group and name.
+Run setup with the workspace resource group and name using the Linux script (`./setup.sh`) or PowerShell (`./Setup.ps1`).
+
+```bash
+./setup.sh --resource-group 'rg-security' --workspace 'law-sentinel'
+```
 
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel'
@@ -81,6 +85,10 @@ The default page is the current Operations portal. Choose one theme when you run
 | `fortinet` | Fortinet sign-in |
 | `f5` | F5 BIG-IP Configuration Utility sign-in |
 
+```bash
+./setup.sh --resource-group 'rg-security' --workspace 'law-sentinel' --theme 'gitlab'
+```
+
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -Theme 'gitlab'
 ```
@@ -110,6 +118,12 @@ If you have a certificate for the hostname and an unencrypted PEM key, supply bo
 
 Run setup again with those values. This command generates a self-signed certificate for `canary.example.com`.
 
+```bash
+./setup.sh --resource-group 'rg-security' --workspace 'law-sentinel' \
+  --sensor-id 'office-01' --bind-address '10.20.30.40' --port 443 \
+  --public-url 'https://canary.example.com'
+```
+
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
   -SensorId 'office-01' -BindAddress '10.20.30.40' -Port 443 `
@@ -117,6 +131,13 @@ pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
 ```
 
 To use your own certificate, supply the matching PEM certificate and key instead.
+
+```bash
+./setup.sh --resource-group 'rg-security' --workspace 'law-sentinel' \
+  --sensor-id 'office-01' --bind-address '10.20.30.40' --port 443 \
+  --public-url 'https://canary.example.com' \
+  --certificate-file './fullchain.pem' --key-file './privkey.pem'
+```
 
 ```powershell
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' `
@@ -158,9 +179,14 @@ On Arc Linux, setup uses `compose.arc.yaml`. Its containers use the host network
 
 Use this command to inspect the site on a Docker host. It does not send events to Sentinel.
 
+```bash
+./setup.sh --local-only
+docker compose --env-file .canary/compose.env logs --tail 10 sensor
+```
+
 ```powershell
 pwsh -File ./Setup.ps1 -LocalOnly
-docker compose logs --tail 10 sensor
+docker compose --env-file .canary/compose.env logs --tail 10 sensor
 ```
 
 Run the normal setup command later to enable Sentinel ingestion.

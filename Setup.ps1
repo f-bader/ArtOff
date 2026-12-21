@@ -8,7 +8,7 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$')][string]$SensorId = [Environment]::MachineName,
     [ipaddress]$BindAddress = '127.0.0.1',
     [ValidateRange(1,65535)][int]$Port = 8443,
-    [ValidateSet('default','vsphere','owa','gitlab','github-enterprise','adfs','ilo6','ilo2','idrac9','idrac8','citrix','fortinet','f5')][string]$Theme,
+    [string]$Theme,
     [uri]$PublicUrl,
     [string]$CertificateFile,
     [string]$KeyFile
@@ -16,6 +16,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$validThemes = Get-Content (Join-Path $PSScriptRoot 'themes.json') -Raw | ConvertFrom-Json
+if ($PSBoundParameters.ContainsKey('Theme') -and $Theme -notin $validThemes) {
+    throw "Unsupported theme '$Theme'. Valid themes: $($validThemes -join ', ')."
+}
 if ($BindAddress.AddressFamily -ne 'InterNetwork') { throw 'Specify an IPv4 bind address.' }
 if ([bool]$CertificateFile -ne [bool]$KeyFile) { throw 'Supply both PEM files together.' }
 if ($PublicUrl -and ($PublicUrl.Scheme -notin @('https','http') -or !$PublicUrl.IsAbsoluteUri -or $PublicUrl.AbsolutePath -ne '/' -or $PublicUrl.Query -or $PublicUrl.Fragment -or $PublicUrl.UserInfo)) {
@@ -34,11 +38,15 @@ function Invoke-AzureJson {
 }
 
 function Get-HostIdentity {
+    $azcmagent = (Get-Command azcmagent -ErrorAction SilentlyContinue)?.Source
+    if (!$azcmagent -and !$IsWindows -and (Test-Path /opt/azcmagent/bin/azcmagent)) {
+        $azcmagent = '/opt/azcmagent/bin/azcmagent'
+    }
     if ($HostResourceId) {
         $resourceId = $HostResourceId
-    } elseif (Get-Command azcmagent -ErrorAction SilentlyContinue) {
+    } elseif ($azcmagent) {
         if ($IsWindows) { throw 'Azure Arc container identity is supported on Linux hosts only.' }
-        $agent = (& azcmagent show --json | ConvertFrom-Json)
+        $agent = (& $azcmagent show --json | ConvertFrom-Json)
         if ($agent.status -ne 'Connected') { throw 'Connect this Linux host to Azure Arc before setup.' }
         $resourceId = $agent.resourceId
         if (!$resourceId) {
@@ -67,6 +75,9 @@ function Get-HostIdentity {
 
 function Write-SensorFile([string]$Name, [string]$Value) {
     $path = Join-Path $state $Name
+    if (Test-Path -LiteralPath $path -PathType Container) {
+        throw "$path is a directory (likely created by an earlier Docker mount). Remove it and rerun setup."
+    }
     [IO.File]::WriteAllText("$path.new", $Value)
     if (!$IsWindows) { chmod 644 "$path.new" }
     [IO.File]::Move("$path.new", $path, $true)
@@ -144,7 +155,9 @@ try {
     $selectedTheme = if ($PSBoundParameters.ContainsKey('Theme')) { $Theme } elseif ($saved.theme) { $saved.theme } else { 'default' }
     $advertised = if ($PublicUrl) { $PublicUrl.AbsoluteUri.TrimEnd('/') } elseif ($saved.publicUrl) { $saved.publicUrl } else { "https://${BindAddress}:$Port" }
     Set-SiteCertificate
-    if ($env:BIND_ADDRESS -or $env:HTTPS_PORT) { throw 'Unset BIND_ADDRESS and HTTPS_PORT so they cannot override the setup parameters.' }
+    if ($env:BIND_ADDRESS -or $env:HTTPS_PORT -or $env:PROBE_ADDRESS -or $env:HIMDS_GID) {
+        throw 'Unset BIND_ADDRESS, HTTPS_PORT, PROBE_ADDRESS, and HIMDS_GID so they cannot override the setup parameters.'
+    }
     $account = if (!$LocalOnly) { Invoke-AzureJson account show }
     if ($account -and $account.environmentName -ne 'AzureCloud') { throw 'Only public Azure is supported.' }
     $principal = if (!$LocalOnly) { Get-HostIdentity }
@@ -156,7 +169,7 @@ try {
     Write-SensorFile compose.env "BIND_ADDRESS=$BindAddress`nHTTPS_PORT=$Port`nPROBE_ADDRESS=$probeAddress`nHIMDS_GID=$script:himdsGid`n"
     if ($mode -eq 'arc') {
         if ($Port -eq 3000) { throw 'Port 3000 is reserved for the sensor.' }
-        $arcNginx = (Get-Content nginx.conf -Raw).Replace('listen 8443 ssl;', "listen ${BindAddress}:$Port ssl;").Replace('server sensor:3000 resolve;', 'server 127.0.0.1:3000;')
+        $arcNginx = (Get-Content nginx.arc.conf.template -Raw).Replace('__BIND_ADDRESS__', $BindAddress.ToString()).Replace('__PORT__', $Port.ToString())
         Write-SensorFile nginx.arc.conf $arcNginx
         $compose = @('compose','-f','compose.arc.yaml','--env-file','.canary/compose.env')
     } else {
@@ -177,11 +190,16 @@ try {
         if (!$config.endpoint -or !$config.ruleId) { throw 'The DCR did not return an ingestion endpoint and immutable ID.' }
     }
     Write-SensorFile config.json ($config | ConvertTo-Json)
-    docker @compose up -d --force-recreate --wait --wait-timeout 90
+    try {
+        docker @compose up -d --force-recreate --remove-orphans --wait --wait-timeout 90
+    } catch {
+        Write-Warning "Containers failed to become healthy. Inspect logs with: docker $($compose -join ' ') logs"
+        throw
+    }
     $url = "https://${probeAddress}:$Port/"
     $probe = Invoke-WebRequest $url -SkipCertificateCheck -NoProxy -TimeoutSec 10
     $id = [guid]$probe.Headers['X-Event-Id'][0]
-    Write-Host "HTTPS ready at $url. Probe ID $id"
+    Write-Host "HTTPS ready at $url (advertised PublicUrl: $advertised). Probe ID $id"
     if (!$LocalOnly) {
         Write-Host 'Waiting up to 10 minutes for the visit in WebCanary_CL. The probe does not trigger an incident.'
         Wait-ForIngestion $id
