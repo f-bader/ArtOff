@@ -64,6 +64,9 @@ test('error classification and permanent 4xx detection', () => {
   assert.equal(classifyError(new Error('400')), '400');
   assert.equal(classifyError(new Error('Invalid Arc identity challenge path')), 'Invalid Arc identity challenge path');
   assert.equal(classifyError(Object.assign(new Error('secret details'), { code: 'EACCES' })), 'EACCES');
+  assert.equal(classifyError(new TypeError('fetch failed', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })), 'ECONNREFUSED');
+  assert.equal(classifyError(new TypeError('fetch failed', { cause: { errors: [{ code: 'ENETUNREACH' }] } })), 'ENETUNREACH');
+  assert.equal(classifyError(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), 'TimeoutError');
   assert.equal(classifyError(new Error('sensitive token value')), 'network, authentication or storage error');
 
   assert.equal(isPermanentClientError('400'), true);

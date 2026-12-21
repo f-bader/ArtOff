@@ -39,7 +39,16 @@ export function intentFields(value) {
 export function classifyError(error) {
   if (/^\d{3}$/.test(error?.message)) return error.message;
   if (SAFE_INTERNAL_ERRORS.has(error?.message)) return error.message;
-  if (typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code)) return error.code;
+  for (const candidate of [
+    error?.code,
+    error?.cause?.code,
+    error?.cause?.errors?.[0]?.code,
+  ]) {
+    if (typeof candidate === 'string' && /^[A-Z0-9_]+$/.test(candidate)) return candidate;
+  }
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || error?.name === 'SyntaxError') {
+    return error.name;
+  }
   return 'network, authentication or storage error';
 }
 
@@ -150,6 +159,7 @@ function start() {
     draining = true;
     let nextDelay = IDLE_POLL_MS;
     let rows = [];
+    let stage = 'queue';
     try {
       if (!pending) {
         delay = BASE_RETRY_MS;
@@ -161,14 +171,18 @@ function start() {
         delay = BASE_RETRY_MS;
         return;
       }
+      stage = 'token';
+      const bearer = await accessToken();
+      stage = 'ingest';
       const url = config.endpoint.replace(/\/$/, '') + '/dataCollectionRules/' +
         config.ruleId + '/streams/Custom-WebCanary_CL?api-version=2023-01-01';
       const response = await request(url, {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + await accessToken(), 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
         body: '[' + rows.map(row => row.payload).join(',') + ']',
       });
       await response.body?.cancel();
+      stage = 'queue';
       const deleted = remove.run(rows.at(-1).id).changes;
       pending = Math.max(0, pending - deleted);
       delay = BASE_RETRY_MS;
@@ -176,17 +190,17 @@ function start() {
       console.log(JSON.stringify({ accepted: deleted, pending }));
     } catch (error) {
       const reason = classifyError(error);
-      if (isPermanentClientError(reason) && rows.length) {
+      if (stage === 'ingest' && isPermanentClientError(reason) && rows.length) {
         const dropped = remove.run(rows.at(-1).id).changes;
         pending = Math.max(0, pending - dropped);
         delay = BASE_RETRY_MS;
         nextDelay = pending > 0 ? BASE_RETRY_MS : IDLE_POLL_MS;
-        console.error(JSON.stringify({ deliveryDropped: reason, dropped, pending }));
+        console.error(JSON.stringify({ deliveryDropped: reason, stage, dropped, pending }));
       } else {
         refreshAt = 0;
         delay = Math.min(delay * 2, MAX_RETRY_MS);
         nextDelay = delay;
-        console.error(JSON.stringify({ deliveryFailed: reason, pending, retryMs: delay }));
+        console.error(JSON.stringify({ deliveryFailed: reason, stage, pending, retryMs: delay }));
       }
     } finally {
       draining = false;
