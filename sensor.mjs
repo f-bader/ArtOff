@@ -203,9 +203,21 @@ export async function deliverWithIsolation(rows, sendBatch) {
   return { acceptedIds, dropped };
 }
 
-function start() {
-  const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
-  const db = new DatabaseSync(join(homedir(), 'events.sqlite'));
+export function createSensor(config, options = {}) {
+  const dbPath = options.dbPath ?? join(homedir(), 'events.sqlite');
+  const queueLimit = options.queueLimit ?? QUEUE_LIMIT;
+  const idlePollMs = options.idlePollMs ?? IDLE_POLL_MS;
+  const baseRetryMs = options.baseRetryMs ?? BASE_RETRY_MS;
+  const maxRetryMs = options.maxRetryMs ?? MAX_RETRY_MS;
+  const ingestUrl = options.ingestUrl ?? (
+    config.mode === 'local'
+      ? ''
+      : config.endpoint.replace(/\/$/, '') + '/dataCollectionRules/' +
+        config.ruleId + '/streams/Custom-WebCanary_CL?api-version=2023-01-01'
+  );
+  const autoSchedule = options.autoSchedule !== false;
+
+  const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
   db.exec('CREATE TABLE IF NOT EXISTS queue (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)');
   const put = db.prepare('INSERT INTO queue (payload) VALUES (?)');
@@ -235,10 +247,10 @@ function start() {
   let draining = false;
   let shuttingDown = false;
   let currentDrain = null;
-  let delay = BASE_RETRY_MS;
+  let delay = baseRetryMs;
 
   function scheduleDrain(ms) {
-    if (shuttingDown || draining || config.mode === 'local') return;
+    if (!autoSchedule || shuttingDown || draining || config.mode === 'local') return;
     if (drainTimer) clearTimeout(drainTimer);
     drainTimer = setTimeout(() => {
       drainTimer = null;
@@ -258,6 +270,7 @@ function start() {
   const jsonlPath = config.jsonlPath
     ? (typeof config.jsonlPath === 'string' && isAbsolute(config.jsonlPath) ? config.jsonlPath : (() => { throw new Error('Invalid jsonlPath configuration'); })())
     : null;
+  const sinkTasks = new Set();
 
   function forwardToSinks(event) {
     if (jsonlPath) {
@@ -268,7 +281,7 @@ function start() {
       }
     }
     if (webhookUrl) {
-      fetch(webhookUrl, {
+      const task = fetch(webhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(event),
@@ -279,7 +292,10 @@ function start() {
         if (!response.ok) console.error(JSON.stringify({ webhookSinkFailed: String(response.status) }));
       }).catch(error => {
         console.error(JSON.stringify({ webhookSinkFailed: classifyError(error) }));
+      }).finally(() => {
+        sinkTasks.delete(task);
       });
+      sinkTasks.add(task);
     }
   }
 
@@ -300,10 +316,10 @@ function start() {
     if (config.mode === 'local') {
       console.log(JSON.stringify({ ...event, IntentSummary: undefined }));
     } else {
-      if (pending >= QUEUE_LIMIT) return null;
+      if (pending >= queueLimit) return null;
       put.run(JSON.stringify(event));
       pending++;
-      if (!draining && delay === BASE_RETRY_MS) scheduleDrain(0);
+      if (!draining && delay === baseRetryMs) scheduleDrain(0);
     }
     forwardToSinks(event);
     return event.EventId;
@@ -312,7 +328,7 @@ function start() {
   const server = createServer({ headersTimeout: 5000, requestTimeout: 10000 }, (req, res) => {
     const [path, query] = (req.url || '/').split(/\?(.*)/s, 2);
     if (path === '/healthz') {
-      res.writeHead(pending < QUEUE_LIMIT ? 200 : 503).end(String(pending));
+      res.writeHead(pending < queueLimit ? 200 : 503).end(String(pending));
       return;
     }
     if (path === '/favicon.ico') {
@@ -355,14 +371,14 @@ function start() {
     }
   });
 
-  async function request(url, options) {
-    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(15000), redirect: 'error' });
+  async function request(url, fetchOptions) {
+    const response = await fetch(url, { ...fetchOptions, signal: AbortSignal.timeout(15000), redirect: 'error' });
     if (!response.ok) throw new Error(String(response.status));
     return response;
   }
 
   let token, refreshAt = 0;
-  async function accessToken() {
+  async function defaultAccessToken() {
     if (Date.now() < refreshAt) return token;
     const resource = encodeURIComponent('https://monitor.azure.com');
     let response;
@@ -391,29 +407,42 @@ function start() {
     return token;
   }
 
+  async function accessToken() {
+    if (options.getAccessToken) {
+      if (Date.now() < refreshAt) return token;
+      const result = await options.getAccessToken();
+      if (!result?.access_token) throw new Error('token');
+      token = result.access_token;
+      const ttlSeconds = Number(result.expires_in);
+      refreshAt = Number.isFinite(ttlSeconds) && ttlSeconds > 120
+        ? Date.now() + (ttlSeconds - 120) * 1000
+        : 0;
+      return token;
+    }
+    return defaultAccessToken();
+  }
+
   async function drain() {
     draining = true;
-    let nextDelay = IDLE_POLL_MS;
+    let nextDelay = idlePollMs;
     let rows = [];
     let stage = 'queue';
     try {
       if (!pending) {
-        delay = BASE_RETRY_MS;
+        delay = baseRetryMs;
         return;
       }
       rows = take.all();
       if (!rows.length) {
         pending = 0;
-        delay = BASE_RETRY_MS;
+        delay = baseRetryMs;
         return;
       }
       stage = 'token';
       const bearer = await accessToken();
       stage = 'ingest';
-      const url = config.endpoint.replace(/\/$/, '') + '/dataCollectionRules/' +
-        config.ruleId + '/streams/Custom-WebCanary_CL?api-version=2023-01-01';
       const sendBatch = async batch => {
-        const response = await request(url, {
+        const response = await request(ingestUrl, {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
           body: '[' + batch.map(row => row.payload).join(',') + ']',
@@ -425,8 +454,8 @@ function start() {
       const acceptedCount = removeIds(acceptedIds);
       const droppedCount = removeIds(dropped.map(item => item.id));
       pending = Math.max(0, pending - acceptedCount - droppedCount);
-      delay = BASE_RETRY_MS;
-      nextDelay = pending > 0 ? BASE_RETRY_MS : IDLE_POLL_MS;
+      delay = baseRetryMs;
+      nextDelay = pending > 0 ? baseRetryMs : idlePollMs;
       if (acceptedCount > 0) console.log(JSON.stringify({ accepted: acceptedCount, pending }));
       if (droppedCount > 0) {
         console.error(JSON.stringify({
@@ -459,7 +488,7 @@ function start() {
       }
       const reason = classifyError(error);
       if (shouldInvalidateToken(stage, reason)) refreshAt = 0;
-      delay = Math.min(delay * 2, MAX_RETRY_MS);
+      delay = Math.min(delay * 2, maxRetryMs);
       nextDelay = delay;
       console.error(JSON.stringify({ deliveryFailed: reason, stage, pending, retryMs: delay }));
     } finally {
@@ -469,44 +498,71 @@ function start() {
     }
   }
 
-  if (config.mode !== 'local') {
-    if (!['vm', 'arc'].includes(config.mode) ||
-        !/^https:\/\/[a-zA-Z0-9.-]+\.ingest\.monitor\.azure\.com\/?$/.test(config.endpoint) ||
-        !/^dcr-[a-f0-9]+$/i.test(config.ruleId)) throw new Error('Invalid ingestion configuration');
-    heartbeatTimer = setInterval(() => record('Heartbeat'), 300000);
-    scheduleDrain(0);
-  }
-  if (config.noticeMode && !['both', 'comment', 'aside'].includes(config.noticeMode)) {
-    throw new Error('Invalid noticeMode configuration');
-  }
-  if (!/^https?:\/\/[^/?#]+\/?$/.test(config.publicUrl)) throw new Error('Invalid public URL');
-
-  async function shutdown() {
+  async function close() {
     if (shuttingDown) return;
     shuttingDown = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (drainTimer) clearTimeout(drainTimer);
-    await new Promise(resolve => {
-      server.close(() => resolve());
-      server.closeIdleConnections?.();
-    });
+    if (server.listening) {
+      await new Promise(resolve => {
+        server.close(() => resolve());
+        server.closeIdleConnections?.();
+      });
+    }
     if (currentDrain) {
       await Promise.race([
         currentDrain.catch(() => {}),
         new Promise(resolve => setTimeout(resolve, 5000).unref()),
       ]);
     }
+    if (sinkTasks.size) {
+      await Promise.allSettled([...sinkTasks]);
+    }
     try {
       db.close();
     } catch {
       // Ignore double-close during exit.
     }
-    process.exit(0);
   }
 
+  function startTimers() {
+    if (config.mode !== 'local') {
+      heartbeatTimer = setInterval(() => record('Heartbeat'), 300000);
+      scheduleDrain(0);
+    }
+  }
+
+  return {
+    server,
+    drain,
+    record,
+    close,
+    startTimers,
+    getPending: () => pending,
+  };
+}
+
+function start() {
+  const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
+  if (config.mode !== 'local') {
+    if (!['vm', 'arc'].includes(config.mode) ||
+        !/^https:\/\/[a-zA-Z0-9.-]+\.ingest\.monitor\.azure\.com\/?$/.test(config.endpoint) ||
+        !/^dcr-[a-f0-9]+$/i.test(config.ruleId)) throw new Error('Invalid ingestion configuration');
+  }
+  if (config.noticeMode && !['both', 'comment', 'aside'].includes(config.noticeMode)) {
+    throw new Error('Invalid noticeMode configuration');
+  }
+  if (!/^https?:\/\/[^/?#]+\/?$/.test(config.publicUrl)) throw new Error('Invalid public URL');
+
+  const sensor = createSensor(config);
+  const shutdown = async () => {
+    await sensor.close();
+    process.exit(0);
+  };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
-  server.listen(3000, config.mode === 'arc' ? '127.0.0.1' : '0.0.0.0');
+  sensor.startTimers();
+  sensor.server.listen(3000, config.mode === 'arc' ? '127.0.0.1' : '0.0.0.0');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

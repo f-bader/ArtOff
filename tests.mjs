@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { bindingPage } from './payload.mjs';
 import {
   classifyError,
   createBurstDeduplicator,
+  createSensor,
   deliverWithIsolation,
   discoveryResponse,
   intentFields,
@@ -234,4 +238,141 @@ test('burst deduplicator and optional webhook URL validation', () => {
   assert.equal(validateOptionalWebhookUrl('https://siem.example.com/hook'), 'https://siem.example.com/hook');
   assert.throws(() => validateOptionalWebhookUrl('ftp://siem.example.com/hook'), /Invalid webhook URL/);
   assert.throws(() => validateOptionalWebhookUrl('https://user:pass@siem.example.com/hook'), /Invalid webhook URL/);
+});
+
+async function listenEphemeral(server) {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return server.address().port;
+}
+
+test('end-to-end sensor queue persistence, token caching, row isolation, sinks, and dedup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'artoff-int-'));
+  const dbPath = join(dir, 'events.sqlite');
+  const jsonlPath = join(dir, 'events.jsonl');
+  const ingested = [];
+  const webhookEvents = [];
+  let mode = 'ok';
+  let tokenCalls = 0;
+
+  const ingestServer = createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const batch = JSON.parse(body);
+      if (mode === '503') {
+        res.writeHead(503).end();
+        return;
+      }
+      if (mode === '401') {
+        res.writeHead(401).end();
+        return;
+      }
+      if (mode === 'poison' && batch.some(ev => ev.RequestPath === '/poison')) {
+        res.writeHead(400).end();
+        return;
+      }
+      ingested.push(...batch);
+      res.writeHead(204).end();
+    });
+  });
+  const webhookServer = createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      webhookEvents.push(JSON.parse(body));
+      res.writeHead(200).end();
+    });
+  });
+
+  const ingestPort = await listenEphemeral(ingestServer);
+  const webhookPort = await listenEphemeral(webhookServer);
+  const config = {
+    mode: 'vm',
+    sensorId: 'int-01',
+    publicUrl: 'https://canary.example.com',
+    theme: 'gitlab',
+    campaign: 'drill-q4',
+    dedupWindowSeconds: 60,
+    jsonlPath,
+    webhookUrl: `http://127.0.0.1:${webhookPort}/hook`,
+    endpoint: 'https://placeholder.ingest.monitor.azure.com',
+    ruleId: 'dcr-0123456789abcdef',
+  };
+  const sensorOpts = {
+    dbPath,
+    queueLimit: 3,
+    autoSchedule: false,
+    ingestUrl: `http://127.0.0.1:${ingestPort}/ingest`,
+    getAccessToken: async () => {
+      tokenCalls++;
+      return { access_token: `tok-${tokenCalls}`, expires_in: 3600 };
+    },
+  };
+
+  let sensor = createSensor(config, sensorOpts);
+  try {
+    const port = await listenEphemeral(sensor.server);
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'x-real-ip': '203.0.113.20', 'user-agent': 'Agent/1.0' };
+
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+    assert.equal((await fetch(`${base}/favicon.ico`, { headers })).status, 204);
+    assert.equal(sensor.getPending(), 0);
+
+    const robots = await fetch(`${base}/robots.txt`, { headers });
+    assert.equal(robots.status, 200);
+    assert.match(await robots.text(), /Sitemap:/);
+
+    const cb1 = await fetch(`${base}/.well-known/intent?summary=checking`, { headers });
+    assert.equal(cb1.status, 200);
+    const cb2 = await fetch(`${base}/.well-known/intent?summary=checking`, { headers });
+    assert.equal(cb2.status, 200); // deduped callback still returns stopNotice
+    assert.equal(sensor.getPending(), 2);
+
+    const post = await fetch(`${base}/poison`, { method: 'POST', headers });
+    assert.equal(post.status, 200);
+    assert.match(await post.text(), /role="alert"/);
+    assert.equal(sensor.getPending(), 3);
+
+    // Queue is full (queueLimit = 3): healthz returns 503 and new visits fail closed.
+    assert.equal((await fetch(`${base}/healthz`)).status, 503);
+    assert.equal((await fetch(`${base}/overflow`, { headers })).status, 503);
+
+    // Close and reopen to verify SQLite queue persistence across restarts.
+    await sensor.close();
+    sensor = createSensor(config, sensorOpts);
+    assert.equal(sensor.getPending(), 3);
+
+    // 503 must preserve cached token (tokenCalls stays 1).
+    mode = '503';
+    await sensor.drain();
+    assert.equal(tokenCalls, 1);
+    assert.equal(sensor.getPending(), 3);
+
+    // Next drain still reuses cached token (tokenCalls stays 1); 401 invalidates it.
+    mode = '401';
+    await sensor.drain();
+    assert.equal(tokenCalls, 1);
+
+    // Poisoned-row isolation refreshes token (tokenCalls becomes 2), drops /poison, delivers 2 healthy rows.
+    mode = 'poison';
+    await sensor.drain();
+    assert.equal(tokenCalls, 2);
+    assert.equal(sensor.getPending(), 0);
+    assert.equal(ingested.length, 2);
+    assert.equal(ingested[0].RequestPath, '/robots.txt');
+    assert.equal(ingested[0].UserAgent, 'Agent/1.0');
+    assert.equal(ingested[0].Campaign, 'drill-q4');
+    assert.equal(ingested[1].EventType, 'IntentCallback');
+
+    const jsonlLines = readFileSync(jsonlPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(jsonlLines.length, 3);
+    assert.equal(jsonlLines[2].FormSubmitted, true);
+    assert.equal(webhookEvents.length, 3);
+  } finally {
+    await sensor.close();
+    ingestServer.close();
+    webhookServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
