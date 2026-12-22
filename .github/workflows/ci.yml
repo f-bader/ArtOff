@@ -18,6 +18,11 @@ jobs:
       - name: Run Node unit tests
         run: node --test tests.mjs
 
+      - name: Verify generated theme previews are up to date
+        run: |
+          node ./preview.mjs
+          git diff --exit-code -- preview/
+
       - name: Check bash script syntax and lint
         run: |
           bash -n setup.sh
@@ -30,14 +35,21 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path Setup.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors; exit 1 }
 
-      - name: Validate Docker Compose files and parity
+      - name: Validate Docker Compose files, parity, and Arc NGINX config
         run: |
           mkdir -p .canary
-          touch .canary/site.crt .canary/site.key .canary/config.json
-          cp nginx.arc.conf.template .canary/nginx.arc.conf
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout .canary/site.key -out .canary/site.crt -days 1 -subj /CN=127.0.0.1 2>/dev/null
+          chmod 644 .canary/site.key .canary/site.crt
+          touch .canary/config.json
+          sed -e 's/__BIND_ADDRESS__/127.0.0.1/g' -e 's/__PORT__/8443/g' -e 's/__PROBE_ADDRESS__/127.0.0.1/g' nginx.arc.conf.template > .canary/nginx.arc.conf
           printf 'BIND_ADDRESS=127.0.0.1\nHTTPS_PORT=8443\nPROBE_ADDRESS=127.0.0.1\nHIMDS_GID=999\n' > .canary/compose.env
           docker compose --env-file .canary/compose.env config --quiet
           docker compose -f compose.arc.yaml --env-file .canary/compose.env config --quiet
+          docker run --rm \
+            -v "$PWD/.canary/nginx.arc.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/.canary/site.crt:/etc/nginx/site.crt:ro" \
+            -v "$PWD/.canary/site.key:/etc/nginx/site.key:ro" \
+            nginx:1.28-alpine nginx -t -c /etc/nginx/nginx.conf
           python3 - <<'PY'
           import json, subprocess
           base = json.loads(subprocess.check_output(["docker", "compose", "--env-file", ".canary/compose.env", "config", "--format", "json"]))

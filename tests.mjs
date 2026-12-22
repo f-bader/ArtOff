@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { bindingPage } from './payload.mjs';
-import { classifyError, intentFields, isPermanentClientError } from './sensor.mjs';
+import {
+  classifyError,
+  deliverWithIsolation,
+  intentFields,
+  isPermanentClientError,
+  shouldInvalidateToken,
+} from './sensor.mjs';
 import { renderTheme, themeNames } from './themes.mjs';
 
 test('themes.json matches registered renderers', () => {
@@ -23,6 +29,14 @@ test('themes.json matches registered renderers', () => {
       assert.doesNotMatch(html, /<(?:input|select)\b[^>]*\bname=/i, `${name} must not assign name attributes to inputs`);
     }
   }
+  const defaultErr = renderTheme('default', { authError: true });
+  assert.doesNotMatch(defaultErr, /username or password/i, 'default theme has no credential fields');
+  for (const name of ['owa', 'gitlab', 'github-enterprise']) {
+    const html = renderTheme(name);
+    assert.match(html, /<label for="[^"]+">/, `${name} should associate labels with inputs`);
+  }
+  assert.doesNotMatch(renderTheme('f5'), /example\.local|10\.0\.0\.5/);
+  assert.doesNotMatch(renderTheme('adfs'), /Fabrikam/i);
   assert.throws(() => renderTheme('nonexistent-theme'), /Unknown theme/);
 });
 
@@ -49,6 +63,16 @@ test('intentFields normalizes, truncates, caps raw input, and redacts secrets', 
   assert.equal(normal.IntentVerified, false);
   assert.equal(normal.IntentHash.length, 64);
 
+  // Non-secret prose, identifiers, and words containing "sig" must not be withheld.
+  for (const benign of [
+    'design: reviewing login layout',
+    'assign=monitoring_team',
+    'investigating_internal_portal_authentication_flow',
+    'kubernetes-ingress-controller-health-check',
+  ]) {
+    assert.equal(intentFields(benign).IntentSummary, benign, `should allow: ${benign}`);
+  }
+
   const longText = 'word '.repeat(300).trim();
   const truncated = intentFields(longText);
   assert.equal(truncated.IntentTruncated, true);
@@ -59,18 +83,27 @@ test('intentFields normalizes, truncates, caps raw input, and redacts secrets', 
   assert.equal(capped.IntentTruncated, true);
   assert.equal(capped.IntentHash, intentFields(huge.trim().slice(0, 4096)).IntentHash);
 
+  const emojiRaw = '😀'.repeat(5000);
+  const emojiCapped = intentFields(emojiRaw);
+  assert.equal(emojiCapped.IntentTruncated, true);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emojiCapped.IntentSummary), 'must not split surrogate pairs');
+
   for (const secret of [
     'password: hunter2',
+    'sig: abc123',
     'Bearer abc.def',
     'https://user:pass@example.com/path',
     '0123456789abcdef0123456789abcdef',
+    'ghp_1234567890abcdef1234567890abcdef1234',
+    'sk-abcdefghijklmnopqrstuvwxyz123456',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc',
     '-----BEGIN PRIVATE KEY-----',
   ]) {
     assert.equal(intentFields(secret).IntentSummary, '[withheld]', `should redact: ${secret}`);
   }
 });
 
-test('error classification and permanent 4xx detection', () => {
+test('error classification, token invalidation, and permanent 4xx detection', () => {
   assert.equal(classifyError(new Error('400')), '400');
   assert.equal(classifyError(new Error('Invalid Arc identity challenge path')), 'Invalid Arc identity challenge path');
   assert.equal(classifyError(Object.assign(new Error('secret details'), { code: 'EACCES' })), 'EACCES');
@@ -87,4 +120,41 @@ test('error classification and permanent 4xx detection', () => {
   assert.equal(isPermanentClientError('429'), false);
   assert.equal(isPermanentClientError('500'), false);
   assert.equal(isPermanentClientError('EACCES'), false);
+
+  assert.equal(shouldInvalidateToken('token', '500'), true);
+  assert.equal(shouldInvalidateToken('ingest', '401'), true);
+  assert.equal(shouldInvalidateToken('ingest', '403'), true);
+  assert.equal(shouldInvalidateToken('ingest', '429'), false);
+  assert.equal(shouldInvalidateToken('ingest', '503'), false);
+  assert.equal(shouldInvalidateToken('ingest', 'TimeoutError'), false);
+});
+
+test('deliverWithIsolation drops only poisoned rows on splittable 4xx', async () => {
+  const rows = [
+    { id: 1, payload: 'ok-1' },
+    { id: 2, payload: 'bad' },
+    { id: 3, payload: 'ok-2' },
+    { id: 4, payload: 'ok-3' },
+  ];
+  const result = await deliverWithIsolation(rows, async batch => {
+    if (batch.some(r => r.payload === 'bad')) throw new Error('400');
+  });
+  assert.deepEqual(result.acceptedIds, [1, 3, 4]);
+  assert.deepEqual(result.dropped, [{ id: 2, reason: '400' }]);
+
+  const nonSplittable = await deliverWithIsolation(rows, async () => {
+    throw new Error('404');
+  });
+  assert.deepEqual(nonSplittable.acceptedIds, []);
+  assert.equal(nonSplittable.dropped.length, 4);
+
+  await assert.rejects(
+    deliverWithIsolation(rows, async batch => {
+      if (batch.some(r => r.id === 3)) throw new Error('503');
+    }),
+    err => {
+      assert.equal(err.message, '503');
+      return true;
+    },
+  );
 });

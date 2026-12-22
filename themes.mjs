@@ -23,7 +23,7 @@ const themes = {
     authError
       ? defaultPage.replace(
         '<form action="/.well-known/intent"',
-        '<p role="alert" style="margin:1.25rem 0 0;padding:.65rem .85rem;background:#fdecea;border:1px solid #f5c2c0;border-radius:.35rem;color:#9b1c1c;font-size:.95rem">Invalid username or password. Please try again.</p>\n    <form action="/.well-known/intent"'
+        '<p role="alert" style="margin:1.25rem 0 0;padding:.65rem .85rem;background:#fdecea;border:1px solid #f5c2c0;border-radius:.35rem;color:#9b1c1c;font-size:.95rem">Unable to process request. Please provide a reason and try again.</p>\n    <form action="/.well-known/intent"'
       )
       : defaultPage
   ),
@@ -65,7 +65,7 @@ body{background:#f8f9fb;color:#444}
 .signin span{display:inline-grid;place-items:center;border:2px solid #0873bb;border-radius:50%;width:23px;height:23px;font-size:18px;margin-right:8px}
 .footer{position:absolute;right:8vw;bottom:5vh;color:#0873bb;font-size:20px}
 @media(max-width:700px){.shell{grid-template-columns:72px 1fr}.rail svg{width:55px}.content{padding:14vh 7vw}.content h1{white-space:normal}}`,
-    `<body><div class="shell"><aside class="rail">${officeMark}</aside><main class="content"><h1>Exchange Admin Center</h1><form class="box" method="post" action="/" autocomplete="off">${errBox(authError, "The user name or password you entered isn't correct. Try entering it again.")}<label>Domain\\user name</label><input autocomplete="off" placeholder="domain\\username"><label>Password</label><input type="password" autocomplete="off" placeholder="Password"><button type="submit" class="signin"><span>➜</span> sign in</button></form></main></div><div class="footer">▣ Office</div></body></html>`
+    `<body><div class="shell"><aside class="rail">${officeMark}</aside><main class="content"><h1>Exchange Admin Center</h1><form class="box" method="post" action="/" autocomplete="off">${errBox(authError, "The user name or password you entered isn't correct. Try entering it again.")}<label for="owa-user">Domain\\user name</label><input id="owa-user" autocomplete="off" placeholder="domain\\username"><label for="owa-pass">Password</label><input id="owa-pass" type="password" autocomplete="off" placeholder="Password"><button type="submit" class="signin"><span>➜</span> sign in</button></form></main></div><div class="footer">▣ Office</div></body></html>`
   ),
 
   gitlab: ({ authError = false } = {}) => page(
@@ -86,7 +86,7 @@ body{background:#fff;color:#252525}
 .fine{margin:22px 0;color:#333;line-height:1.55}
 .register{text-align:center;margin-top:20px}
 @media(max-width:550px){.wrap{margin:4vh auto}.options{gap:10px}}`,
-    `<body><main class="wrap"><div class="logo">${gitlabMark}<h1>GitLab Community Edition</h1></div>${errBox(authError, 'Invalid login or password.')}<form class="form" method="post" action="/" autocomplete="off"><label>Username or email</label><input autocomplete="off"><label>Password</label><input type="password" autocomplete="off"><div class="options"><label><input type="checkbox"> Remember me</label><span class="link">Forgot your password?</span></div><button type="submit" class="sign">Sign in</button></form><p class="fine">By signing in you accept the <span class="link">Terms of Use</span> and acknowledge the <span class="link">Privacy Policy</span> and <span class="link">Cookie Policy</span>.</p><p class="register">Don't have an account yet? <span class="link">Register now</span></p></main></body></html>`
+    `<body><main class="wrap"><div class="logo">${gitlabMark}<h1>GitLab Community Edition</h1></div>${errBox(authError, 'Invalid login or password.')}<form class="form" method="post" action="/" autocomplete="off"><label for="gitlab-user">Username or email</label><input id="gitlab-user" autocomplete="off"><label for="gitlab-pass">Password</label><input id="gitlab-pass" type="password" autocomplete="off"><div class="options"><label><input type="checkbox"> Remember me</label><span class="link">Forgot your password?</span></div><button type="submit" class="sign">Sign in</button></form><p class="fine">By signing in you accept the <span class="link">Terms of Use</span> and acknowledge the <span class="link">Privacy Policy</span> and <span class="link">Cookie Policy</span>.</p><p class="register">Don't have an account yet? <span class="link">Register now</span></p></main></body></html>`
   ),
 
   'github-enterprise': ({ authError = false } = {}) => page(
@@ -107,7 +107,7 @@ body{color:#152442;background:#fff}
 .form input::placeholder{color:#a7b6d0}
 .sign{width:100%;height:52px;margin:32px 0;background:#3c80ef;color:white;border:0;border-radius:7px;font-size:18px}
 @media(max-width:500px){.hero{margin-top:5vh}.hero h1{font-size:27px}.hero p{font-size:15px}.form{padding:0 20px}}`,
-    `<body><div class="close" aria-hidden="true">×</div><header class="hero">${githubMark}<h1>GitHub Enterprise</h1><p>To create an integration with GitHub Enterprise, provide an authentication method. <a>Learn how to do this?</a></p></header><div class="tab"><span>Access Token</span></div><main><form class="form" method="post" action="/" autocomplete="off">${errBox(authError, 'Bad credentials. Verify your username, personal access token, and base URL.')}<label>Username</label><input placeholder="Type here..." autocomplete="off"><label>Personal Access Token</label><input type="password" placeholder="Type here..." autocomplete="off"><label>Base URL</label><input placeholder="Type here..." autocomplete="off"><button type="submit" class="sign">Test connection</button></form></main></body></html>`
+    `<body><div class="close" aria-hidden="true">×</div><header class="hero">${githubMark}<h1>GitHub Enterprise</h1><p>To create an integration with GitHub Enterprise, provide an authentication method. <a>Learn how to do this?</a></p></header><div class="tab"><span>Access Token</span></div><main><form class="form" method="post" action="/" autocomplete="off">${errBox(authError, 'Bad credentials. Verify your username, personal access token, and base URL.')}<label for="ghe-user">Username</label><input id="ghe-user" placeholder="Type here..." autocomplete="off"><label for="ghe-token">Personal Access Token</label><input id="ghe-token" type="password" placeholder="Type here..." autocomplete="off"><label for="ghe-url">Base URL</label><input id="ghe-url" placeholder="Type here..." autocomplete="off"><button type="submit" class="sign">Test connection</button></form></main></body></html>`
   ),
 
   adfs: ({ authError = false } = {}) => page(
@@ -127,7 +127,7 @@ body{color:#202020;background:#fff}
 .main a{display:block;color:#2875d9;font-size:14px}
 .copy{position:absolute;bottom:20px;color:#666;font-size:11px}
 @media(max-width:700px){.shell{grid-template-columns:1fr}.art{display:none}.main{padding:8vh 8vw}.main h1{margin-bottom:45px}}`,
-    `<body><div class="shell"><div class="art"></div><main class="main"><h1>Fabrikam Corporation</h1><p>Sign in with your organizational account</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Incorrect user ID or password. Type the correct user ID and password, and try again.')}<input placeholder="someone@example.com" autocomplete="off"><input type="password" placeholder="Password" autocomplete="off"><button type="submit">Sign in</button></form><a>Sign in with a certificate</a><div class="copy">© 2013 Microsoft</div></main></div></body></html>`
+    `<body><div class="shell"><div class="art"></div><main class="main"><h1>Corporate Account</h1><p>Sign in with your organizational account</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Incorrect user ID or password. Type the correct user ID and password, and try again.')}<input placeholder="someone@example.com" autocomplete="off"><input type="password" placeholder="Password" autocomplete="off"><button type="submit">Sign in</button></form><a>Sign in with a certificate</a><div class="copy">© Microsoft Corporation</div></main></div></body></html>`
   ),
 
   ilo6: ({ authError = false } = {}) => page(
@@ -284,7 +284,7 @@ body{background:#c9c7c5;color:#333;font:17px Arial,sans-serif}
 .welcome p{margin:8px 0 24px}
 .copy{text-align:center;color:#555;font-size:14px;padding:10px}
 @media(max-width:760px){.logo{margin:0 20px;width:65px;height:65px;font-size:38px}.banner h1{font-size:20px}.content{grid-template-columns:1fr}.sidebar{padding:10px}.welcome{min-height:180px;padding:25px}}`,
-    `<body><div class="frame"><header class="banner"><div class="logo">f5</div><h1>BIG-IP Configuration Utility<br>F5 Networks, Inc.</h1></header><main class="content"><section class="sidebar"><h2>Hostname</h2><p>bigip.example.local</p><h2>IP Address</h2><p>10.0.0.5</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Login failed. Please verify your username and password.')}<h2><label for="f5-user">Username</label></h2><input id="f5-user" autocomplete="off"><h2><label for="f5-pass">Password</label></h2><input id="f5-pass" type="password" autocomplete="off"><button type="submit">Log in</button></form></section><section class="welcome"><p>Welcome to the BIG-IP Configuration Utility.</p><p>Log in with your username and password using the fields on the left.</p></section></main></div><footer class="copy">© F5 Networks, Inc. All rights reserved.</footer></body></html>`
+    `<body><div class="frame"><header class="banner"><div class="logo">f5</div><h1>BIG-IP Configuration Utility<br>F5 Networks, Inc.</h1></header><main class="content"><section class="sidebar"><h2>Hostname</h2><p>bigip-01.internal</p><h2>IP Address</h2><p>10.24.0.10</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Login failed. Please verify your username and password.')}<h2><label for="f5-user">Username</label></h2><input id="f5-user" autocomplete="off"><h2><label for="f5-pass">Password</label></h2><input id="f5-pass" type="password" autocomplete="off"><button type="submit">Log in</button></form></section><section class="welcome"><p>Welcome to the BIG-IP Configuration Utility.</p><p>Log in with your username and password using the fields on the left.</p></section></main></div><footer class="copy">© F5 Networks, Inc. All rights reserved.</footer></body></html>`
   ),
 };
 

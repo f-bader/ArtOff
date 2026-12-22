@@ -33,6 +33,27 @@ http {
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" always;
+        absolute_redirect off;
+        error_page 413 = @oversized;
+
+        location @oversized {
+            return 303 /?failed=1;
+        }
+
+        location = /healthz {
+            allow 127.0.0.1;
+            allow __PROBE_ADDRESS__;
+            deny all;
+            error_page 403 = /;
+            proxy_pass_request_headers off;
+            proxy_pass_request_body off;
+            proxy_set_header Content-Length "";
+            proxy_set_header Host sensor;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_connect_timeout 2s;
+            proxy_read_timeout 5s;
+            proxy_pass http://backend;
+        }
 
         location / {
             limit_req zone=perip burst=10 nodelay;

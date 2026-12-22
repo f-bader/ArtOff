@@ -48,6 +48,7 @@ WORKSPACE=""
 HOST_RESOURCE_ID=""
 LOCAL_ONLY=0
 SENSOR_ID=""
+SENSOR_ID_SET=0
 BIND_ADDRESS="127.0.0.1"
 PORT="8443"
 THEME=""
@@ -80,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --sensor-id)
       [[ $# -ge 2 ]] || die "Missing value for $1"
       SENSOR_ID="$2"
+      SENSOR_ID_SET=1
       shift 2
       ;;
     --bind-address)
@@ -133,10 +135,7 @@ else
   fi
 fi
 
-if [[ -z "$SENSOR_ID" ]]; then
-  SENSOR_ID="$(hostname -s 2>/dev/null || hostname)"
-fi
-if [[ ! "$SENSOR_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ ]]; then
+if [[ $SENSOR_ID_SET -eq 1 && ! "$SENSOR_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ ]]; then
   die "SensorId must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$."
 fi
 
@@ -291,9 +290,21 @@ if [[ -f "$STATE_DIR/config.json" ]]; then
 fi
 
 SAVED_THEME="$(json_get "$SAVED_JSON" "theme")"
+SAVED_SENSOR_ID="$(json_get "$SAVED_JSON" "sensorId")"
 SAVED_PUBLIC_URL="$(json_get "$SAVED_JSON" "publicUrl")"
 SAVED_MODE="$(json_get "$SAVED_JSON" "mode")"
 SAVED_WORKSPACE_ID="$(json_get "$SAVED_JSON" "workspaceId")"
+
+if [[ $SENSOR_ID_SET -eq 0 ]]; then
+  if [[ -n "$SAVED_SENSOR_ID" ]]; then
+    SENSOR_ID="$SAVED_SENSOR_ID"
+  else
+    SENSOR_ID="$(hostname -s 2>/dev/null || hostname)"
+  fi
+fi
+if [[ ! "$SENSOR_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$ ]]; then
+  die "SensorId must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$."
+fi
 
 if [[ $THEME_SET -eq 1 ]]; then
   SELECTED_THEME="$THEME"
@@ -301,6 +312,16 @@ elif [[ -n "$SAVED_THEME" ]]; then
   SELECTED_THEME="$SAVED_THEME"
 else
   SELECTED_THEME="default"
+fi
+if ! "$PYTHON_BIN" - "$SCRIPT_DIR/themes.json" "$SELECTED_THEME" <<'PY'; then
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    valid = json.load(fh)
+if sys.argv[2] not in valid:
+    print(f"Valid themes: {', '.join(valid)}", file=sys.stderr)
+    sys.exit(1)
+PY
+  die "Unsupported theme: $SELECTED_THEME"
 fi
 
 if [[ -n "$PUBLIC_URL" ]]; then
@@ -365,6 +386,11 @@ set_site_certificate() {
     key_pub="$(openssl pkey -in "$KEY_FILE" -pubout -passin pass: 2>/dev/null)" || die "Invalid or encrypted PEM private key: $KEY_FILE"
     [[ "$cert_pub" == "$key_pub" ]] || die "The supplied certificate and private key do not match."
     cert_matches_host "$CERT_FILE" "$SITE_HOST" || die "The supplied certificate does not match $SITE_HOST."
+    if ! openssl x509 -in "$CERT_FILE" -noout -checkend 0 >/dev/null 2>&1; then
+      warn "The supplied certificate is expired."
+    elif ! openssl x509 -in "$CERT_FILE" -noout -checkend 2592000 >/dev/null 2>&1; then
+      warn "The supplied certificate expires within 30 days."
+    fi
     copy_sensor_file "site.crt" "$CERT_FILE"
     copy_sensor_file "site.key" "$KEY_FILE"
     return
@@ -373,7 +399,7 @@ set_site_certificate() {
   local installed_cert="$STATE_DIR/site.crt"
   local installed_key="$STATE_DIR/site.key"
   if [[ -f "$installed_cert" && -f "$installed_key" ]]; then
-    if cert_matches_host "$installed_cert" "$SITE_HOST" && openssl x509 -in "$installed_cert" -noout -checkend 0 >/dev/null 2>&1; then
+    if cert_matches_host "$installed_cert" "$SITE_HOST" && openssl x509 -in "$installed_cert" -noout -checkend 2592000 >/dev/null 2>&1; then
       local subj iss
       subj="$(openssl x509 -in "$installed_cert" -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject= *//' || true)"
       iss="$(openssl x509 -in "$installed_cert" -noout -issuer -nameopt RFC2253 2>/dev/null | sed 's/^issuer= *//' || true)"
@@ -524,12 +550,16 @@ if [[ "$MODE" == "arc" ]]; then
   if [[ "$PORT" -eq 3000 ]]; then
     die "Port 3000 is reserved for the sensor."
   fi
-  arc_nginx="$("$PYTHON_BIN" - "$BIND_ADDRESS" "$PORT" nginx.arc.conf.template <<'PY'
+  arc_nginx="$("$PYTHON_BIN" - "$BIND_ADDRESS" "$PORT" "$PROBE_ADDRESS" nginx.arc.conf.template <<'PY'
 import sys
-bind_addr, port, tpl_path = sys.argv[1], sys.argv[2], sys.argv[3]
+bind_addr, port, probe_addr, tpl_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 with open(tpl_path, "r", encoding="utf-8") as fh:
     conf = fh.read()
-sys.stdout.write(conf.replace("__BIND_ADDRESS__", bind_addr).replace("__PORT__", port))
+sys.stdout.write(
+    conf.replace("__BIND_ADDRESS__", bind_addr)
+        .replace("__PORT__", port)
+        .replace("__PROBE_ADDRESS__", probe_addr)
+)
 PY
 )"
   write_sensor_file "nginx.arc.conf" "$arc_nginx"
