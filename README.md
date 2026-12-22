@@ -104,6 +104,7 @@ If the sensor is already set up, use `./canary.sh` on Linux to switch themes, ch
 ./canary.sh set-theme gitlab
 ./canary.sh set-notice-mode comment
 ./canary.sh rotate-cert ./fullchain.pem ./privkey.pem
+./canary.sh generate-self-signed --san canary.internal --san 10.20.30.40 --days 365
 ./canary.sh logs 50
 ./canary.sh restart
 ```

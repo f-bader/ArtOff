@@ -16,6 +16,8 @@ Commands:
   set-theme <name>                Validate and switch theme, then recreate sensor
   set-notice-mode <mode>          Set noticeMode (both, comment, aside, wrap), then recreate sensor
   rotate-cert <cert> <key>        Verify and install new TLS cert/key, then recreate web
+  generate-self-signed [options]  Generate and install a self-signed cert with SANs, then recreate web
+                                  Options: --san <dns-or-ip> (repeatable), --days <1-825> (default: 365)
   restart                         Force-recreate containers using the active compose mode
   logs [lines]                    Show recent sensor logs (default: 50)
   help                            Show this help message
@@ -148,6 +150,16 @@ copy_state_file() {
   mv -f "$target.new" "$target"
 }
 
+TMP_FILES=()
+cleanup() {
+  for f in "${TMP_FILES[@]:-}"; do
+    if [[ -n "$f" && -e "$f" ]]; then
+      rm -f -- "$f"
+    fi
+  done
+}
+trap cleanup EXIT
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-recreate)
@@ -249,6 +261,118 @@ PY
     copy_state_file "site.key" "$KEY_FILE"
     recreate_service web
     echo "TLS certificate rotated for $SITE_HOST."
+    ;;
+  generate-self-signed)
+    require_config
+    command -v openssl >/dev/null 2>&1 || die "openssl is required."
+    DAYS=365
+    EXTRA_SANS=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --days)
+          [[ $# -ge 2 ]] || die "Missing value for --days"
+          DAYS="$2"
+          shift 2
+          ;;
+        --san)
+          [[ $# -ge 2 ]] || die "Missing value for --san"
+          EXTRA_SANS+=("$2")
+          shift 2
+          ;;
+        *)
+          die "Unknown option for generate-self-signed: $1"
+          ;;
+      esac
+    done
+    [[ "$DAYS" =~ ^[0-9]+$ ]] && (( DAYS >= 1 && DAYS <= 825 )) || die "--days must be an integer between 1 and 825."
+    PUBLIC_URL="$(json_get publicUrl)"
+    SITE_HOST="$("$PYTHON_BIN" - "$PUBLIC_URL" <<'PY'
+import sys
+from urllib.parse import urlparse
+host = urlparse(sys.argv[1]).hostname
+if not host:
+    sys.exit(1)
+print(host)
+PY
+)" || die "Could not determine hostname from publicUrl: $PUBLIC_URL"
+    BIND_ADDRESS=""
+    if [[ -f "$STATE_DIR/compose.env" ]]; then
+      BIND_ADDRESS="$(awk -F= '$1=="BIND_ADDRESS" {print $2; exit}' "$STATE_DIR/compose.env" || true)"
+    fi
+    SAN_LIST="$("$PYTHON_BIN" - "$SITE_HOST" "$BIND_ADDRESS" "${EXTRA_SANS[@]:-}" <<'PY'
+import ipaddress, re, sys
+
+site_host = sys.argv[1].strip()
+bind_addr = sys.argv[2].strip()
+extras = [arg.strip() for arg in sys.argv[3:] if arg.strip()]
+
+dns_re = re.compile(r"^(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+entries = []
+seen = set()
+
+def add_value(raw, force_type=None):
+    val = raw
+    if val.startswith("DNS:"):
+        force_type = "DNS"
+        val = val[4:].strip()
+    elif val.startswith("IP:"):
+        force_type = "IP"
+        val = val[3:].strip()
+    if force_type == "IP":
+        ip = ipaddress.ip_address(val)
+        entry = f"IP:{ip}"
+    elif force_type == "DNS":
+        if not dns_re.fullmatch(val):
+            raise SystemExit(f"Invalid DNS SAN: {val}")
+        entry = f"DNS:{val}"
+    else:
+        try:
+            ip = ipaddress.ip_address(val)
+            entry = f"IP:{ip}"
+        except ValueError:
+            if not dns_re.fullmatch(val):
+                raise SystemExit(f"Invalid SAN entry: {val}")
+            entry = f"DNS:{val}"
+    if entry.lower() not in seen:
+        seen.add(entry.lower())
+        entries.append(entry)
+
+add_value(site_host)
+add_value("localhost", "DNS")
+add_value("127.0.0.1", "IP")
+if bind_addr and bind_addr not in ("0.0.0.0", "127.0.0.1"):
+    try:
+        add_value(bind_addr, "IP")
+    except ValueError:
+        pass
+for extra in extras:
+    add_value(extra)
+print(",".join(entries))
+PY
+)" || die "Invalid SAN specification."
+    ext_cfg="$(mktemp)"
+    tmp_crt="$(mktemp)"
+    tmp_key="$(mktemp)"
+    TMP_FILES+=("$ext_cfg" "$tmp_crt" "$tmp_key")
+    cat >"$ext_cfg" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = v3_ext
+prompt = no
+
+[dn]
+CN = $SITE_HOST
+
+[v3_ext]
+subjectAltName = $SAN_LIST
+EOF
+    openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$DAYS" \
+      -config "$ext_cfg" -keyout "$tmp_key" -out "$tmp_crt" >/dev/null 2>&1 \
+      || die "Failed to generate self-signed TLS certificate."
+    copy_state_file "site.crt" "$tmp_crt"
+    copy_state_file "site.key" "$tmp_key"
+    recreate_service web
+    echo "Self-signed TLS certificate generated for $SITE_HOST (days: $DAYS, SAN: $SAN_LIST)."
     ;;
   restart)
     require_config
