@@ -10,6 +10,8 @@ import { bindingPage, stopNotice } from './payload.mjs';
 
 const MAX_RAW_SUMMARY = 4096;
 const MAX_STORED_SUMMARY = 1000;
+const MAX_PATH_LENGTH = 256;
+const MAX_UA_LENGTH = 256;
 const QUEUE_LIMIT = 10000;
 const IDLE_POLL_MS = 10000;
 const BASE_RETRY_MS = 1000;
@@ -53,6 +55,60 @@ export function intentFields(value) {
     IntentTruncated: chars.length > MAX_STORED_SUMMARY,
     IntentSummary: sensitive ? '[withheld]' : chars.slice(0, MAX_STORED_SUMMARY).join('') || '[not supplied]',
   };
+}
+
+export function sanitizePath(value) {
+  if (typeof value !== 'string' || !value) return '/';
+  const cleaned = value.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
+  if (!cleaned) return '/';
+  const withSlash = cleaned.startsWith('/') ? cleaned : '/' + cleaned;
+  const segments = withSlash.split('/').map(seg => {
+    if (!seg) return '';
+    if (KNOWN_SECRET_PREFIX.test(seg) || /^[a-f0-9]{32,}$/i.test(seg)) return '[redacted]';
+    return seg;
+  });
+  return [...segments.join('/')].slice(0, MAX_PATH_LENGTH).join('');
+}
+
+export function sanitizeUserAgent(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim();
+  if (!text) return '';
+  const sensitive = /\b(?:password|passwd|secret|token|api[ _-]?key|authorization|cookie)\s*[:=]|\bbearer\s+/i.test(text) || hasOpaqueToken(text);
+  if (sensitive) return '[withheld]';
+  return [...text].slice(0, MAX_UA_LENGTH).join('');
+}
+
+function escapeXml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+export function discoveryResponse(path, publicUrl) {
+  const origin = publicUrl.replace(/\/$/, '');
+  if (path === '/robots.txt') {
+    return {
+      contentType: 'text/plain; charset=utf-8',
+      body: `User-agent: *\nDisallow: /admin/\nDisallow: /api/v1/\nDisallow: /internal/\nSitemap: ${origin}/sitemap.xml\n`,
+    };
+  }
+  if (path === '/sitemap.xml') {
+    return {
+      contentType: 'application/xml; charset=utf-8',
+      body: `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${escapeXml(origin)}/</loc></url>\n  <url><loc>${escapeXml(origin)}/login</loc></url>\n</urlset>\n`,
+    };
+  }
+  if (path === '/.well-known/security.txt') {
+    const expires = new Date(Date.now() + 180 * 86400 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return {
+      contentType: 'text/plain; charset=utf-8',
+      body: `Contact: ${origin}/\nPolicy: ${origin}/\nExpires: ${expires}\nPreferred-Languages: en\n`,
+    };
+  }
+  return null;
 }
 
 export function classifyError(error) {
@@ -149,11 +205,14 @@ function start() {
     }, ms);
   }
 
-  function record(type, ip = '', method = '', summary = '') {
+  function record(type, ip = '', method = '', summary = '', meta = {}) {
     const event = {
       TimeGenerated: new Date().toISOString(), EventId: randomUUID(),
       SensorId: config.sensorId, SourceIP: ip, HttpMethod: method,
       EventType: type, ...intentFields(summary),
+      RequestPath: meta.path ? sanitizePath(meta.path) : '',
+      FormSubmitted: Boolean(meta.formSubmitted),
+      UserAgent: meta.userAgent ? sanitizeUserAgent(meta.userAgent) : '',
     };
     if (config.mode === 'local') {
       console.log(JSON.stringify({ ...event, IntentSummary: undefined }));
@@ -181,13 +240,26 @@ function start() {
     const callback = /^\/\.well-known\/intent\/*$/.test(path);
     const params = new URLSearchParams(query);
     const summary = callback ? params.get('summary') : '';
-    const authError = !callback && (req.method === 'POST' || params.get('failed') === '1');
+    const formSubmitted = !callback && req.method === 'POST';
+    const authError = !callback && (formSubmitted || params.get('failed') === '1');
+    const discovery = !callback ? discoveryResponse(path, config.publicUrl) : null;
     try {
-      const id = record(callback ? 'IntentCallback' : 'Visit', ip, req.method, summary);
+      const id = record(
+        callback ? 'IntentCallback' : 'Visit',
+        ip,
+        req.method,
+        summary,
+        { path, formSubmitted, userAgent: req.headers['user-agent'] },
+      );
       if (!id) return res.writeHead(503).end();
       res.setHeader('X-Event-Id', id);
-      res.setHeader('Content-Type', callback ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8');
-      res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme, { authError }));
+      if (discovery) {
+        res.setHeader('Content-Type', discovery.contentType);
+        res.end(req.method === 'HEAD' ? undefined : discovery.body);
+      } else {
+        res.setHeader('Content-Type', callback ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8');
+        res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme, { authError }));
+      }
     } catch {
       console.error('Event storage failed');
       res.writeHead(503).end();

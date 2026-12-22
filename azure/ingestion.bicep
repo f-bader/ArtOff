@@ -18,6 +18,9 @@ var schema = {
   IntentTruncated: 'boolean'
   IntentVerified: 'boolean'
   IntentHash: 'string'
+  RequestPath: 'string'
+  FormSubmitted: 'boolean'
+  UserAgent: 'string'
 }
 
 var columns = [for column in items(schema): {

@@ -63,6 +63,7 @@ http {
             proxy_set_header Content-Length "";
             proxy_set_header Host sensor;
             proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header User-Agent $http_user_agent;
             proxy_connect_timeout 2s;
             proxy_read_timeout 5s;
             proxy_pass http://backend;

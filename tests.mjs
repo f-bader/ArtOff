@@ -5,8 +5,11 @@ import { bindingPage } from './payload.mjs';
 import {
   classifyError,
   deliverWithIsolation,
+  discoveryResponse,
   intentFields,
   isPermanentClientError,
+  sanitizePath,
+  sanitizeUserAgent,
   shouldInvalidateToken,
 } from './sensor.mjs';
 import { renderTheme, themeNames } from './themes.mjs';
@@ -157,4 +160,32 @@ test('deliverWithIsolation drops only poisoned rows on splittable 4xx', async ()
       return true;
     },
   );
+});
+
+test('sanitizePath, sanitizeUserAgent, and discoveryResponse handle inputs safely', () => {
+  assert.equal(sanitizePath(''), '/');
+  assert.equal(sanitizePath('/admin/login'), '/admin/login');
+  assert.equal(sanitizePath('robots.txt'), '/robots.txt');
+  assert.equal(sanitizePath('/api/0123456789abcdef0123456789abcdef/check'), '/api/[redacted]/check');
+  assert.equal(sanitizePath('/api/ghp_1234567890abcdef1234567890abcdef1234'), '/api/[redacted]');
+  assert.equal(sanitizePath('/' + 'a'.repeat(400)), '/[redacted]');
+  assert.equal(sanitizePath('/' + 'page/'.repeat(80)).length, 256);
+
+  assert.equal(sanitizeUserAgent(''), '');
+  assert.equal(sanitizeUserAgent('Mozilla/5.0\r\nEvil'), 'Mozilla/5.0 Evil');
+  assert.equal(sanitizeUserAgent('Bearer abc.def'), '[withheld]');
+  assert.equal(sanitizeUserAgent('x'.repeat(400)).length, 256);
+
+  const robots = discoveryResponse('/robots.txt', 'https://canary.example.com');
+  assert.equal(robots.contentType, 'text/plain; charset=utf-8');
+  assert.match(robots.body, /Sitemap: https:\/\/canary\.example\.com\/sitemap\.xml/);
+
+  const sitemap = discoveryResponse('/sitemap.xml', 'https://canary.example.com/');
+  assert.equal(sitemap.contentType, 'application/xml; charset=utf-8');
+  assert.match(sitemap.body, /<loc>https:\/\/canary\.example\.com\/<\/loc>/);
+
+  const security = discoveryResponse('/.well-known/security.txt', 'https://canary.example.com');
+  assert.equal(security.contentType, 'text/plain; charset=utf-8');
+  assert.match(security.body, /Contact: https:\/\/canary\.example\.com\//);
+  assert.equal(discoveryResponse('/other', 'https://canary.example.com'), null);
 });

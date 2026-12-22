@@ -241,8 +241,8 @@ The sensor retries failed uploads. It writes one heartbeat every five minutes. I
 
 ## Event data and limits
 
-The event includes time, sensor ID, source IP, request method, event type, and event ID. An intent callback also includes the reported summary and a SHA-256 hash of the submitted text.
+The event includes time, sensor ID, source IP, request method, sanitized request path, form-submission flag, truncated/sanitized user agent, event type, and event ID. An intent callback also includes the reported summary and a SHA-256 hash of the submitted text.
 
-The sensor marks the intent as unverified. It limits the displayed summary to 1,000 characters and withholds values that match common secret patterns. This check can miss secrets. It does not send raw URLs, cookies, or request bodies to Sentinel.
+The sensor serves `/robots.txt`, `/sitemap.xml`, and `/.well-known/security.txt` as discovery endpoints and marks `FormSubmitted` on `POST` requests. It marks the intent as unverified, limits the displayed summary to 1,000 characters, and withholds values that match common secret patterns. This check can miss secrets. It does not send raw query strings (except the parsed intent summary), cookies, or request bodies to Sentinel.
 
 Keep the Git-ignored `.canary/` directory private. It contains the TLS key and sensor configuration. NGINX rejects malformed HTTP. A HEAD request has no response body. These cases differ from Thinkst's original Python script.
