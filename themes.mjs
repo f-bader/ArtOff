@@ -3,6 +3,13 @@ import { readFileSync } from 'node:fs';
 export const themeNames = JSON.parse(readFileSync(new URL('./themes.json', import.meta.url), 'utf8'));
 const defaultPage = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
 
+const escapeHtml = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;')
+  .replaceAll("'", '&#39;');
+
 const head = (title, css) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>
 *{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Arial,Helvetica,sans-serif}button,input{font:inherit}input{display:block;width:100%;background:#fff}button{cursor:pointer}
 ${css.trim()}
@@ -19,14 +26,20 @@ const githubMark = `<svg width="76" height="76" viewBox="0 0 80 80" aria-hidden=
 const officeMark = `<svg width="128" height="110" viewBox="0 0 128 110" aria-hidden="true"><path fill="#fff" d="M12 16 71 4v101L12 94Z"/><path fill="#1474ba" d="M72 32h45v47H72z"/><path fill="none" stroke="#fff" stroke-width="4" d="M74 34 94 52l21-18"/><text x="27" y="67" font-size="32" fill="#0874bd" font-weight="bold">O</text></svg>`;
 
 const themes = {
-  default: ({ authError = false } = {}) => (
-    authError
-      ? defaultPage.replace(
+  default: ({ authError = false, branding = {} } = {}) => {
+    let html = defaultPage;
+    if (branding.companyName) {
+      const safeCompany = escapeHtml(branding.companyName);
+      html = html.replace('Operations portal</header>', `${safeCompany}</header>`);
+    }
+    if (authError) {
+      html = html.replace(
         '<form action="/.well-known/intent"',
         '<p role="alert" style="margin:1.25rem 0 0;padding:.65rem .85rem;background:#fdecea;border:1px solid #f5c2c0;border-radius:.35rem;color:#9b1c1c;font-size:.95rem">Unable to process request. Please provide a reason and try again.</p>\n    <form action="/.well-known/intent"'
-      )
-      : defaultPage
-  ),
+      );
+    }
+    return html;
+  },
 
   vsphere: ({ authError = false } = {}) => page(
     'VMware vSphere',
@@ -110,7 +123,7 @@ body{color:#152442;background:#fff}
     `<body><div class="close" aria-hidden="true">×</div><header class="hero">${githubMark}<h1>GitHub Enterprise</h1><p>To create an integration with GitHub Enterprise, provide an authentication method. <a>Learn how to do this?</a></p></header><div class="tab"><span>Access Token</span></div><main><form class="form" method="post" action="/" autocomplete="off">${errBox(authError, 'Bad credentials. Verify your username, personal access token, and base URL.')}<label for="ghe-user">Username</label><input id="ghe-user" placeholder="Type here..." autocomplete="off"><label for="ghe-token">Personal Access Token</label><input id="ghe-token" type="password" placeholder="Type here..." autocomplete="off"><label for="ghe-url">Base URL</label><input id="ghe-url" placeholder="Type here..." autocomplete="off"><button type="submit" class="sign">Test connection</button></form></main></body></html>`
   ),
 
-  adfs: ({ authError = false } = {}) => page(
+  adfs: ({ authError = false, branding = {} } = {}) => page(
     'Sign in',
     `
 body{color:#202020;background:#fff}
@@ -127,10 +140,10 @@ body{color:#202020;background:#fff}
 .main a{display:block;color:#2875d9;font-size:14px}
 .copy{position:absolute;bottom:20px;color:#666;font-size:11px}
 @media(max-width:700px){.shell{grid-template-columns:1fr}.art{display:none}.main{padding:8vh 8vw}.main h1{margin-bottom:45px}}`,
-    `<body><div class="shell"><div class="art"></div><main class="main"><h1>Corporate Account</h1><p>Sign in with your organizational account</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Incorrect user ID or password. Type the correct user ID and password, and try again.')}<input placeholder="someone@example.com" autocomplete="off"><input type="password" placeholder="Password" autocomplete="off"><button type="submit">Sign in</button></form><a>Sign in with a certificate</a><div class="copy">© Microsoft Corporation</div></main></div></body></html>`
+    `<body><div class="shell"><div class="art"></div><main class="main"><h1>${branding.companyName ? escapeHtml(branding.companyName) : 'Corporate Account'}</h1><p>Sign in with your organizational account</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Incorrect user ID or password. Type the correct user ID and password, and try again.')}<input placeholder="someone@example.com" autocomplete="off"><input type="password" placeholder="Password" autocomplete="off"><button type="submit">Sign in</button></form><a>Sign in with a certificate</a><div class="copy">${branding.footer ? escapeHtml(branding.footer) : '© Microsoft Corporation'}</div></main></div></body></html>`
   ),
 
-  ilo6: ({ authError = false } = {}) => page(
+  ilo6: ({ authError = false, branding = {} } = {}) => page(
     'HPE iLO 6',
     `
 body{color:#343434}
@@ -155,7 +168,7 @@ body{color:#343434}
 .notice span{font-size:22px;margin-right:18px}
 .legal{position:absolute;bottom:15px;left:0;right:0;text-align:center;font-size:10px;color:#666;line-height:2}
 @media(max-width:760px){.shell{grid-template-columns:1fr}.showcase{min-height:28vh}.showcase h1{font-size:50px;margin:0}.showcase .product,.showcase small{display:none}.panel{min-height:72vh;padding:45px 8% 85px}}`,
-    `<body><div class="shell"><div class="showcase"><div class="pattern"><svg aria-hidden="true"><defs><pattern id="cells" width="180" height="180" patternUnits="userSpaceOnUse"><path d="M90 13 151 48v71l-61 36-61-36V48Zm0 40 27 16v31l-27 16-27-16V69Zm0 0V28M63 69 37 53m80 16 26-16M90 116v32" fill="none" stroke="#222" stroke-width="6"/></pattern></defs><rect width="100%" height="100%" fill="url(#cells)"/></svg></div><main><h1>iLO 6</h1><p class="product">ProLiant</p><small>Firmware Version 1.05<br>iLO server</small></main></div><section class="panel"><header><div class="cube"><svg viewBox="0 0 80 80" aria-hidden="true"><path d="M40 3 72 22v37L40 77 8 59V22Zm0 19 15 9v18l-15 9-15-9V31Zm0 0V3M25 31 8 22m47 9 17-9M40 58v19" fill="none" stroke="currentColor" stroke-width="3"/></svg></div><h2>iLO 6</h2></header><form method="post" action="/" autocomplete="off">${errBox(authError, 'Invalid login attempt. Please check your username and password.')}<input aria-label="Local login name" placeholder="Local login name" autocomplete="off"><input aria-label="Password" type="password" placeholder="Password" autocomplete="off"><button type="submit">Log In</button></form><div class="notice"><span>ⓘ</span><strong>Logged Out:</strong> Session Expired.</div><footer class="legal">© 2002-2022 Hewlett Packard Enterprise Development LP<br>Open source licenses</footer></section></div></body></html>`
+    `<body><div class="shell"><div class="showcase"><div class="pattern"><svg aria-hidden="true"><defs><pattern id="cells" width="180" height="180" patternUnits="userSpaceOnUse"><path d="M90 13 151 48v71l-61 36-61-36V48Zm0 40 27 16v31l-27 16-27-16V69Zm0 0V28M63 69 37 53m80 16 26-16M90 116v32" fill="none" stroke="#222" stroke-width="6"/></pattern></defs><rect width="100%" height="100%" fill="url(#cells)"/></svg></div><main><h1>iLO 6</h1><p class="product">ProLiant</p><small>Firmware Version 1.05<br>${branding.hostname ? escapeHtml(branding.hostname) : 'iLO server'}</small></main></div><section class="panel"><header><div class="cube"><svg viewBox="0 0 80 80" aria-hidden="true"><path d="M40 3 72 22v37L40 77 8 59V22Zm0 19 15 9v18l-15 9-15-9V31Zm0 0V3M25 31 8 22m47 9 17-9M40 58v19" fill="none" stroke="currentColor" stroke-width="3"/></svg></div><h2>iLO 6</h2></header><form method="post" action="/" autocomplete="off">${errBox(authError, 'Invalid login attempt. Please check your username and password.')}<input aria-label="Local login name" placeholder="Local login name" autocomplete="off"><input aria-label="Password" type="password" placeholder="Password" autocomplete="off"><button type="submit">Log In</button></form><div class="notice"><span>ⓘ</span><strong>Logged Out:</strong> Session Expired.</div><footer class="legal">${branding.footer ? escapeHtml(branding.footer) : '© 2002-2022 Hewlett Packard Enterprise Development LP'}<br>Open source licenses</footer></section></div></body></html>`
   ),
 
   ilo2: ({ authError = false } = {}) => page(
@@ -265,7 +278,7 @@ body{background:#fff;color:#555;min-height:100vh;display:grid;place-items:center
     `<body><main class="card"><div class="top"><span class="mark" aria-label="Fortinet"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div><form class="inner" method="post" action="/" autocomplete="off">${errBox(authError, 'Authentication failure')}<input aria-label="Username" placeholder="Username" autocomplete="off"><input aria-label="Password" type="password" placeholder="Password" autocomplete="off"><button type="submit">Login</button></form></main></body></html>`
   ),
 
-  f5: ({ authError = false } = {}) => page(
+  f5: ({ authError = false, branding = {} } = {}) => page(
     'BIG-IP Configuration Utility',
     `
 body{background:#c9c7c5;color:#333;font:17px Arial,sans-serif}
@@ -284,7 +297,7 @@ body{background:#c9c7c5;color:#333;font:17px Arial,sans-serif}
 .welcome p{margin:8px 0 24px}
 .copy{text-align:center;color:#555;font-size:14px;padding:10px}
 @media(max-width:760px){.logo{margin:0 20px;width:65px;height:65px;font-size:38px}.banner h1{font-size:20px}.content{grid-template-columns:1fr}.sidebar{padding:10px}.welcome{min-height:180px;padding:25px}}`,
-    `<body><div class="frame"><header class="banner"><div class="logo">f5</div><h1>BIG-IP Configuration Utility<br>F5 Networks, Inc.</h1></header><main class="content"><section class="sidebar"><h2>Hostname</h2><p>bigip-01.internal</p><h2>IP Address</h2><p>10.24.0.10</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Login failed. Please verify your username and password.')}<h2><label for="f5-user">Username</label></h2><input id="f5-user" autocomplete="off"><h2><label for="f5-pass">Password</label></h2><input id="f5-pass" type="password" autocomplete="off"><button type="submit">Log in</button></form></section><section class="welcome"><p>Welcome to the BIG-IP Configuration Utility.</p><p>Log in with your username and password using the fields on the left.</p></section></main></div><footer class="copy">© F5 Networks, Inc. All rights reserved.</footer></body></html>`
+    `<body><div class="frame"><header class="banner"><div class="logo">f5</div><h1>BIG-IP Configuration Utility<br>F5 Networks, Inc.</h1></header><main class="content"><section class="sidebar"><h2>Hostname</h2><p>${branding.hostname ? escapeHtml(branding.hostname) : 'bigip-01.internal'}</p><h2>IP Address</h2><p>${branding.ipLabel ? escapeHtml(branding.ipLabel) : '10.24.0.10'}</p><form method="post" action="/" autocomplete="off">${errBox(authError, 'Login failed. Please verify your username and password.')}<h2><label for="f5-user">Username</label></h2><input id="f5-user" autocomplete="off"><h2><label for="f5-pass">Password</label></h2><input id="f5-pass" type="password" autocomplete="off"><button type="submit">Log in</button></form></section><section class="welcome"><p>Welcome to the BIG-IP Configuration Utility.</p><p>Log in with your username and password using the fields on the left.</p></section></main></div><footer class="copy">${branding.footer ? escapeHtml(branding.footer) : '© F5 Networks, Inc. All rights reserved.'}</footer></body></html>`
   ),
 };
 
@@ -294,5 +307,9 @@ for (const name of themeNames) {
 
 export function renderTheme(name = 'default', options = {}) {
   if (!Object.hasOwn(themes, name)) throw new Error(`Unknown theme: ${name}`);
-  return themes[name](options);
+  const html = themes[name](options);
+  if (options.branding?.title) {
+    return html.replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(options.branding.title)}</title>`);
+  }
+  return html;
 }

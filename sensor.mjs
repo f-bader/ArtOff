@@ -205,6 +205,10 @@ function start() {
     }, ms);
   }
 
+  const campaign = typeof config.campaign === 'string'
+    ? config.campaign.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 64)
+    : '';
+
   function record(type, ip = '', method = '', summary = '', meta = {}) {
     const event = {
       TimeGenerated: new Date().toISOString(), EventId: randomUUID(),
@@ -213,6 +217,7 @@ function start() {
       RequestPath: meta.path ? sanitizePath(meta.path) : '',
       FormSubmitted: Boolean(meta.formSubmitted),
       UserAgent: meta.userAgent ? sanitizeUserAgent(meta.userAgent) : '',
+      Campaign: campaign,
     };
     if (config.mode === 'local') {
       console.log(JSON.stringify({ ...event, IntentSummary: undefined }));
@@ -258,7 +263,12 @@ function start() {
         res.end(req.method === 'HEAD' ? undefined : discovery.body);
       } else {
         res.setHeader('Content-Type', callback ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8');
-        res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme, { authError }));
+        res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme, {
+          authError,
+          branding: config.branding,
+          noticeMode: config.noticeMode,
+          noticeText: config.noticeText,
+        }));
       }
     } catch {
       console.error('Event storage failed');
@@ -386,6 +396,9 @@ function start() {
         !/^dcr-[a-f0-9]+$/i.test(config.ruleId)) throw new Error('Invalid ingestion configuration');
     heartbeatTimer = setInterval(() => record('Heartbeat'), 300000);
     scheduleDrain(0);
+  }
+  if (config.noticeMode && !['both', 'comment', 'aside'].includes(config.noticeMode)) {
+    throw new Error('Invalid noticeMode configuration');
   }
   if (!/^https?:\/\/[^/?#]+\/?$/.test(config.publicUrl)) throw new Error('Invalid public URL');
 

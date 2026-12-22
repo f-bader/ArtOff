@@ -21,6 +21,7 @@ var schema = {
   RequestPath: 'string'
   FormSubmitted: 'boolean'
   UserAgent: 'string'
+  Campaign: 'string'
 }
 
 var columns = [for column in items(schema): {

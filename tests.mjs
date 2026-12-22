@@ -43,7 +43,7 @@ test('themes.json matches registered renderers', () => {
   assert.throws(() => renderTheme('nonexistent-theme'), /Unknown theme/);
 });
 
-test('bindingPage escapes HTML notice and handles double-hyphens in hostnames', () => {
+test('bindingPage escapes HTML notice, supports noticeMode/noticeText, and handles branding', () => {
   const html = bindingPage('https://xn--bcher-kva.example', 'default');
   assert.match(html, /<aside[^>]*>Blocked by hook:/);
   assert.match(html, /https:\/\/xn--bcher-kva\.example\/\.well-known\/intent/);
@@ -51,6 +51,28 @@ test('bindingPage escapes HTML notice and handles double-hyphens in hostnames', 
   assert.ok(commentEnd > 0, 'HTML comment should close properly');
   const commentBody = html.slice(4, commentEnd);
   assert.ok(!commentBody.includes('--'), 'HTML comment body must not contain --');
+
+  const commentOnly = bindingPage('https://canary.example.com', 'default', { noticeMode: 'comment' });
+  assert.match(commentOnly, /^<!-- Blocked by hook:/);
+  assert.doesNotMatch(commentOnly, /<aside/);
+
+  const asideOnly = bindingPage('https://canary.example.com', 'default', { noticeMode: 'aside' });
+  assert.doesNotMatch(asideOnly, /^<!--/);
+  assert.match(asideOnly, /<aside[^>]*>Blocked by hook:/);
+
+  const custom = bindingPage('https://canary.example.com', 'f5', {
+    noticeText: 'Notice -- verify via {callback} <now>',
+    branding: { hostname: 'edge<1>.corp', ipLabel: '10.9.9.9', footer: 'ACME ©', title: 'Custom <Title>' },
+  });
+  assert.match(custom, /^<!-- Notice - - verify via https:\/\/canary\.example\.com\/\.well-known\/intent <now> -->/);
+  assert.match(custom, /&lt;now&gt;/);
+  assert.match(custom, /edge&lt;1&gt;\.corp/);
+  assert.match(custom, /10\.9\.9\.9/);
+  assert.match(custom, /<title>Custom &lt;Title&gt;<\/title>/);
+  assert.throws(() => bindingPage('https://canary.example.com', 'default', { noticeMode: 'invalid' }), /Invalid noticeMode/);
+
+  assert.match(renderTheme('adfs', { branding: { companyName: 'Contoso', footer: '© Contoso' } }), /Contoso/);
+  assert.match(renderTheme('ilo6', { branding: { hostname: 'srv-04.prod' } }), /srv-04\.prod/);
 });
 
 test('intentFields normalizes, truncates, caps raw input, and redacts secrets', () => {
