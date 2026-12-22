@@ -16,8 +16,9 @@ Commands:
   set-theme <name>                Validate and switch theme, then recreate sensor
   set-notice-mode <mode>          Set noticeMode (both, comment, aside, wrap), then recreate sensor
   rotate-cert <cert> <key>        Verify and install new TLS cert/key, then recreate web
-  generate-self-signed [options]  Generate and install a self-signed cert with SANs, then recreate web
-                                  Options: --san <dns-or-ip> (repeatable), --days <1-825> (default: 365)
+  generate-self-signed [options]  Generate a replacement self-signed cert with SANs
+                                  Options: --host/--cn <dns-or-ip> (replaces CN & publicUrl),
+                                           --san <dns-or-ip> (extra SAN, repeatable), --days <1-825> (default: 365)
   restart                         Force-recreate containers using the active compose mode
   logs [lines]                    Show recent sensor logs (default: 50)
   help                            Show this help message
@@ -266,9 +267,15 @@ PY
     require_config
     command -v openssl >/dev/null 2>&1 || die "openssl is required."
     DAYS=365
+    NEW_HOST=""
     EXTRA_SANS=()
     while [[ $# -gt 0 ]]; do
       case "$1" in
+        --host|--cn)
+          [[ $# -ge 2 ]] || die "Missing value for $1"
+          NEW_HOST="$2"
+          shift 2
+          ;;
         --days)
           [[ $# -ge 2 ]] || die "Missing value for --days"
           DAYS="$2"
@@ -288,7 +295,7 @@ PY
       die "--days must be an integer between 1 and 825."
     fi
     PUBLIC_URL="$(json_get publicUrl)"
-    SITE_HOST="$("$PYTHON_BIN" - "$PUBLIC_URL" <<'PY'
+    CURRENT_HOST="$("$PYTHON_BIN" - "$PUBLIC_URL" <<'PY'
 import sys
 from urllib.parse import urlparse
 host = urlparse(sys.argv[1]).hostname
@@ -297,22 +304,18 @@ if not host:
 print(host)
 PY
 )" || die "Could not determine hostname from publicUrl: $PUBLIC_URL"
-    BIND_ADDRESS=""
-    if [[ -f "$STATE_DIR/compose.env" ]]; then
-      BIND_ADDRESS="$(awk -F= '$1=="BIND_ADDRESS" {print $2; exit}' "$STATE_DIR/compose.env" || true)"
-    fi
-    SAN_LIST="$("$PYTHON_BIN" - "$SITE_HOST" "$BIND_ADDRESS" "${EXTRA_SANS[@]:-}" <<'PY'
-import ipaddress, re, sys
+    CERT_INFO="$("$PYTHON_BIN" - "$CURRENT_HOST" "$NEW_HOST" "${EXTRA_SANS[@]:-}" <<'PY'
+import ipaddress, json, re, sys
 
-site_host = sys.argv[1].strip()
-bind_addr = sys.argv[2].strip()
+current_host = sys.argv[1].strip()
+new_host = sys.argv[2].strip()
 extras = [arg.strip() for arg in sys.argv[3:] if arg.strip()]
 
 dns_re = re.compile(r"^(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 entries = []
 seen = set()
 
-def add_value(raw, force_type=None):
+def parse_entry(raw, force_type=None):
     val = raw
     if val.startswith("DNS:"):
         force_type = "DNS"
@@ -322,36 +325,53 @@ def add_value(raw, force_type=None):
         val = val[3:].strip()
     if force_type == "IP":
         ip = ipaddress.ip_address(val)
-        entry = f"IP:{ip}"
-    elif force_type == "DNS":
+        return str(ip), f"IP:{ip}", False
+    if force_type == "DNS":
         if not dns_re.fullmatch(val):
             raise SystemExit(f"Invalid DNS SAN: {val}")
-        entry = f"DNS:{val}"
-    else:
-        try:
-            ip = ipaddress.ip_address(val)
-            entry = f"IP:{ip}"
-        except ValueError:
-            if not dns_re.fullmatch(val):
-                raise SystemExit(f"Invalid SAN entry: {val}")
-            entry = f"DNS:{val}"
+        return val, f"DNS:{val}", val.startswith("*.")
+    try:
+        ip = ipaddress.ip_address(val)
+        return str(ip), f"IP:{ip}", False
+    except ValueError:
+        if not dns_re.fullmatch(val):
+            raise SystemExit(f"Invalid SAN entry: {val}")
+        return val, f"DNS:{val}", val.startswith("*.")
+
+def add_entry(entry):
     if entry.lower() not in seen:
         seen.add(entry.lower())
         entries.append(entry)
 
-add_value(site_host)
-add_value("localhost", "DNS")
-add_value("127.0.0.1", "IP")
-if bind_addr and bind_addr not in ("0.0.0.0", "127.0.0.1"):
-    try:
-        add_value(bind_addr, "IP")
-    except ValueError:
-        pass
+primary_raw = new_host if new_host else current_host
+primary_host, primary_san, is_wildcard = parse_entry(primary_raw)
+add_entry(primary_san)
 for extra in extras:
-    add_value(extra)
-print(",".join(entries))
+    _, san_entry, _ = parse_entry(extra)
+    add_entry(san_entry)
+
+print(json.dumps({
+    "primaryHost": primary_host,
+    "isWildcard": is_wildcard,
+    "sanList": ",".join(entries),
+}))
 PY
-)" || die "Invalid SAN specification."
+)" || die "Invalid host or SAN specification."
+    SITE_HOST="$("$PYTHON_BIN" - "$CERT_INFO" <<'PY'
+import json, sys
+print(json.loads(sys.argv[1])["primaryHost"])
+PY
+)"
+    SAN_LIST="$("$PYTHON_BIN" - "$CERT_INFO" <<'PY'
+import json, sys
+print(json.loads(sys.argv[1])["sanList"])
+PY
+)"
+    IS_WILDCARD="$("$PYTHON_BIN" - "$CERT_INFO" <<'PY'
+import json, sys
+print("1" if json.loads(sys.argv[1])["isWildcard"] else "0")
+PY
+)"
     ext_cfg="$(mktemp)"
     tmp_crt="$(mktemp)"
     tmp_key="$(mktemp)"
@@ -373,8 +393,40 @@ EOF
       || die "Failed to generate self-signed TLS certificate."
     copy_state_file "site.crt" "$tmp_crt"
     copy_state_file "site.key" "$tmp_key"
+    UPDATED_PUBLIC_URL=""
+    if [[ -n "$NEW_HOST" ]]; then
+      if [[ "$IS_WILDCARD" == "1" ]]; then
+        warn "Wildcard CN ($SITE_HOST) cannot be used in publicUrl; keeping $PUBLIC_URL."
+      else
+        NEW_PUBLIC_URL="$("$PYTHON_BIN" - "$PUBLIC_URL" "$SITE_HOST" <<'PY'
+import ipaddress, sys
+from urllib.parse import urlparse
+u = urlparse(sys.argv[1])
+host = sys.argv[2]
+try:
+    ip = ipaddress.ip_address(host)
+    netloc_host = f"[{ip}]" if ip.version == 6 else str(ip)
+except ValueError:
+    netloc_host = host
+netloc = f"{netloc_host}:{u.port}" if u.port else netloc_host
+print(f"{u.scheme}://{netloc}")
+PY
+)"
+        if [[ "$NEW_PUBLIC_URL" != "$PUBLIC_URL" ]]; then
+          json_set_str "publicUrl" "$NEW_PUBLIC_URL"
+          UPDATED_PUBLIC_URL="$NEW_PUBLIC_URL"
+        fi
+      fi
+    fi
+    if [[ -n "$UPDATED_PUBLIC_URL" ]]; then
+      recreate_service sensor
+    fi
     recreate_service web
-    echo "Self-signed TLS certificate generated for $SITE_HOST (days: $DAYS, SAN: $SAN_LIST)."
+    if [[ -n "$UPDATED_PUBLIC_URL" ]]; then
+      echo "Self-signed TLS certificate generated for $SITE_HOST (days: $DAYS, SAN: $SAN_LIST, publicUrl: $UPDATED_PUBLIC_URL)."
+    else
+      echo "Self-signed TLS certificate generated for $SITE_HOST (days: $DAYS, SAN: $SAN_LIST)."
+    fi
     ;;
   restart)
     require_config
