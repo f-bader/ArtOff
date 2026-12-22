@@ -93,7 +93,21 @@ The default page is the current Operations portal. Choose one theme when you run
 pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -Theme 'gitlab'
 ```
 
-Run setup again with another `-Theme` value to change the page. Later setup runs keep the selected theme unless you specify another one. The intent callback and Sentinel event format stay the same. The alternate pages display sign-in controls, but the controls do not submit usernames, passwords, or tokens.
+Run setup again with another `-Theme` value to change the page. Later setup runs keep the selected theme unless you specify another one. The intent callback and Sentinel event format stay the same. The alternate pages display sign-in controls that submit an empty same-origin POST (no field names; NGINX drops any request body) and redisplay the page with a vendor-style invalid-credentials message — usernames, passwords, and tokens are never collected or forwarded.
+
+### Change theme
+
+If the sensor is already set up and up to date, you can switch themes without re-running Azure deployments. Update `"theme"` in `.canary/config.json` to one of the valid names listed above (or in `themes.json`), then recreate the `sensor` container:
+
+```bash
+# Azure VM or local mode
+docker compose --env-file .canary/compose.env up -d --force-recreate sensor
+
+# Azure Arc Linux mode
+docker compose -f compose.arc.yaml --env-file .canary/compose.env up -d --force-recreate sensor
+```
+
+Use `--force-recreate` instead of `restart`. Editors and tools like `sed -i` or `mv` can replace the file inode, and Docker single-file bind mounts (`./.canary/config.json:/app/config.json:ro`) keep pointing at the old inode until the container is recreated.
 
 To see all pages without Azure or Docker, install Node.js 24 or newer and generate the local preview gallery.
 

@@ -106,13 +106,15 @@ function start() {
     const ip = req.headers['x-real-ip'];
     if (!isIP(ip)) return res.writeHead(400).end();
     const callback = /^\/\.well-known\/intent\/*$/.test(path);
-    const summary = callback ? new URLSearchParams(query).get('summary') : '';
+    const params = new URLSearchParams(query);
+    const summary = callback ? params.get('summary') : '';
+    const authError = !callback && (req.method === 'POST' || params.get('failed') === '1');
     try {
       const id = record(callback ? 'IntentCallback' : 'Visit', ip, req.method, summary);
       if (!id) return res.writeHead(503).end();
       res.setHeader('X-Event-Id', id);
       res.setHeader('Content-Type', callback ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8');
-      res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme));
+      res.end(req.method === 'HEAD' ? undefined : callback ? stopNotice : bindingPage(config.publicUrl, config.theme, { authError }));
     } catch {
       console.error('Event storage failed');
       res.writeHead(503).end();

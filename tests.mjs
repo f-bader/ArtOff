@@ -12,6 +12,16 @@ test('themes.json matches registered renderers', () => {
     const html = renderTheme(name);
     assert.match(html, /<!doctype html>/i, `${name} should start with doctype`);
     assert.match(html, /<\/body>/i, `${name} should include closing body tag`);
+    assert.doesNotMatch(html, /role="alert"/, `${name} should not show error by default`);
+
+    const errHtml = renderTheme(name, { authError: true });
+    assert.match(errHtml, /role="alert"/, `${name} should render an error alert when authError is true`);
+
+    if (name !== 'default') {
+      assert.match(html, /<form[^>]*method="post"[^>]*action="\/"/, `${name} should post to /`);
+      assert.match(html, /type="submit"/, `${name} should have a submit button`);
+      assert.doesNotMatch(html, /<(?:input|select)\b[^>]*\bname=/i, `${name} must not assign name attributes to inputs`);
+    }
   }
   assert.throws(() => renderTheme('nonexistent-theme'), /Unknown theme/);
 });
