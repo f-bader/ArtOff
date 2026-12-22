@@ -284,7 +284,9 @@ PY
           ;;
       esac
     done
-    [[ "$DAYS" =~ ^[0-9]+$ ]] && (( DAYS >= 1 && DAYS <= 825 )) || die "--days must be an integer between 1 and 825."
+    if [[ ! "$DAYS" =~ ^[0-9]+$ ]] || (( DAYS < 1 || DAYS > 825 )); then
+      die "--days must be an integer between 1 and 825."
+    fi
     PUBLIC_URL="$(json_get publicUrl)"
     SITE_HOST="$("$PYTHON_BIN" - "$PUBLIC_URL" <<'PY'
 import sys
