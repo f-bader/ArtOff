@@ -95,9 +95,20 @@ pwsh -File ./Setup.ps1 -ResourceGroup 'rg-security' -Workspace 'law-sentinel' -T
 
 Run setup again with another `-Theme` value to change the page. Later setup runs keep the selected theme unless you specify another one. The intent callback and Sentinel event format stay the same. The alternate pages display sign-in controls that submit an empty same-origin POST (no field names; NGINX drops any request body) and redisplay the page with a vendor-style invalid-credentials message — usernames, passwords, and tokens are never collected or forwarded.
 
-### Change theme
+### Change theme and day-2 operations
 
-If the sensor is already set up and up to date, you can switch themes without re-running Azure deployments. Update `"theme"` in `.canary/config.json` to one of the valid names listed above (or in `themes.json`), then recreate the `sensor` container:
+If the sensor is already set up, use `./canary.sh` on Linux to switch themes, change `noticeMode`, inspect status/cert expiry, rotate TLS certificates, restart containers, or view logs without re-running Azure deployments:
+
+```bash
+./canary.sh status
+./canary.sh set-theme gitlab
+./canary.sh set-notice-mode comment
+./canary.sh rotate-cert ./fullchain.pem ./privkey.pem
+./canary.sh logs 50
+./canary.sh restart
+```
+
+You can also edit `"theme"` in `.canary/config.json` manually and recreate the `sensor` container:
 
 ```bash
 # Azure VM or local mode

@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="$SCRIPT_DIR/.canary"
+CONFIG_FILE="$STATE_DIR/config.json"
+NO_RECREATE=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./canary.sh [--no-recreate] <command> [args]
+
+Commands:
+  status                          Show config summary, cert expiry, and container state
+  set-theme <name>                Validate and switch theme, then recreate sensor
+  set-notice-mode <mode>          Set noticeMode (both, comment, aside), then recreate sensor
+  rotate-cert <cert> <key>        Verify and install new TLS cert/key, then recreate web
+  restart                         Force-recreate containers using the active compose mode
+  logs [lines]                    Show recent sensor logs (default: 50)
+  help                            Show this help message
+EOF
+}
+
+die() {
+  echo "Error: $*" >&2
+  exit 1
+}
+
+warn() {
+  echo "Warning: $*" >&2
+}
+
+find_python() {
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif [[ -x /opt/az/bin/python3 ]]; then
+    echo /opt/az/bin/python3
+  else
+    die "python3 is required."
+  fi
+}
+
+PYTHON_BIN="$(find_python)"
+
+require_config() {
+  [[ -f "$CONFIG_FILE" ]] || die "Missing $CONFIG_FILE. Run ./setup.sh first."
+}
+
+json_get() {
+  local key="$1"
+  "$PYTHON_BIN" - "$CONFIG_FILE" "$key" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+val = data.get(sys.argv[2], "")
+if val is None:
+    val = ""
+print(val)
+PY
+}
+
+json_set_str() {
+  local key="$1"
+  local value="$2"
+  local tmp="$CONFIG_FILE.new"
+  if [[ -d "$CONFIG_FILE" ]]; then
+    die "$CONFIG_FILE is a directory. Remove it and rerun setup."
+  fi
+  "$PYTHON_BIN" - "$CONFIG_FILE" "$tmp" "$key" "$value" <<'PY'
+import json, sys
+src, dst, key, val = sys.argv[1:5]
+with open(src, "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+data[key] = val
+with open(dst, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+PY
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$CONFIG_FILE"
+}
+
+compose_args() {
+  local mode
+  mode="$(json_get mode)"
+  if [[ "$mode" == "arc" ]]; then
+    COMPOSE_ARGS=(-f "$SCRIPT_DIR/compose.arc.yaml" --env-file "$STATE_DIR/compose.env")
+  else
+    COMPOSE_ARGS=(-f "$SCRIPT_DIR/compose.yaml" --env-file "$STATE_DIR/compose.env")
+  fi
+}
+
+recreate_service() {
+  local service="$1"
+  if [[ $NO_RECREATE -eq 1 ]]; then
+    return 0
+  fi
+  command -v docker >/dev/null 2>&1 || die "docker is required to recreate $service (or pass --no-recreate)."
+  compose_args
+  docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate "$service"
+}
+
+cert_matches_host() {
+  local cert_path="$1"
+  local host="$2"
+  local cert_text
+  cert_text="$(openssl x509 -in "$cert_path" -noout -text 2>/dev/null)" || return 1
+  CERT_TEXT="$cert_text" "$PYTHON_BIN" - "$host" <<'PY'
+import ipaddress, os, re, sys
+host = sys.argv[1].lower()
+text = os.environ["CERT_TEXT"]
+host_ip = None
+try:
+    host_ip = ipaddress.ip_address(host)
+except ValueError:
+    pass
+san_match = re.search(r"X509v3 Subject Alternative Name:(?:\s*critical)?\s*\n\s*(.+)", text)
+if san_match:
+    for entry in (part.strip() for part in san_match.group(1).split(",")):
+        if entry.startswith("DNS:") and host_ip is None:
+            pattern = entry[4:].strip().lower()
+            if pattern == host or (pattern.startswith("*.") and "." in host and host.split(".", 1)[1] == pattern[2:] and "." not in host.split(".", 1)[0]):
+                sys.exit(0)
+        elif entry.startswith("IP Address:") and host_ip is not None:
+            try:
+                if ipaddress.ip_address(entry[11:].strip()) == host_ip:
+                    sys.exit(0)
+            except ValueError:
+                pass
+    sys.exit(1)
+subj_match = re.search(r"Subject:.*?CN\s*=\s*([^\s,/]+)", text)
+if subj_match and host_ip is None and subj_match.group(1).strip().lower() == host:
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+copy_state_file() {
+  local name="$1"
+  local src="$2"
+  local target="$STATE_DIR/$name"
+  if [[ -d "$target" ]]; then
+    die "$target is a directory. Remove it and rerun setup."
+  fi
+  cp -- "$src" "$target.new"
+  chmod 644 "$target.new"
+  mv -f "$target.new" "$target"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-recreate)
+      NO_RECREATE=1
+      shift
+      ;;
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+[[ $# -ge 1 ]] || { usage; exit 1; }
+CMD="$1"
+shift
+
+case "$CMD" in
+  status)
+    require_config
+    "$PYTHON_BIN" - "$CONFIG_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    c = json.load(fh)
+for key in ("mode", "sensorId", "theme", "publicUrl", "noticeMode", "campaign"):
+    if key in c and c[key] != "":
+        print(f"{key}: {c[key]}")
+PY
+    if [[ -f "$STATE_DIR/site.crt" ]] && command -v openssl >/dev/null 2>&1; then
+      expiry="$(openssl x509 -in "$STATE_DIR/site.crt" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)"
+      [[ -n "$expiry" ]] && echo "certExpires: $expiry"
+      if ! openssl x509 -in "$STATE_DIR/site.crt" -noout -checkend 0 >/dev/null 2>&1; then
+        warn "Installed TLS certificate is expired."
+      elif ! openssl x509 -in "$STATE_DIR/site.crt" -noout -checkend 2592000 >/dev/null 2>&1; then
+        warn "Installed TLS certificate expires within 30 days."
+      fi
+    fi
+    if [[ $NO_RECREATE -eq 0 ]] && command -v docker >/dev/null 2>&1 && [[ -f "$STATE_DIR/compose.env" ]]; then
+      compose_args
+      docker compose "${COMPOSE_ARGS[@]}" ps
+    fi
+    ;;
+  set-theme)
+    [[ $# -eq 1 ]] || die "Usage: ./canary.sh set-theme <name>"
+    require_config
+    THEME="$1"
+    "$PYTHON_BIN" - "$SCRIPT_DIR/themes.json" "$THEME" <<'PY' || die "Unsupported theme: $THEME"
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    valid = json.load(fh)
+if sys.argv[2] not in valid:
+    print(f"Valid themes: {', '.join(valid)}", file=sys.stderr)
+    sys.exit(1)
+PY
+    json_set_str "theme" "$THEME"
+    recreate_service sensor
+    echo "Theme set to $THEME."
+    ;;
+  set-notice-mode)
+    [[ $# -eq 1 ]] || die "Usage: ./canary.sh set-notice-mode <both|comment|aside>"
+    require_config
+    MODE_VAL="$1"
+    case "$MODE_VAL" in
+      both|comment|aside) ;;
+      *) die "Invalid notice mode: $MODE_VAL (expected: both, comment, or aside)" ;;
+    esac
+    json_set_str "noticeMode" "$MODE_VAL"
+    recreate_service sensor
+    echo "Notice mode set to $MODE_VAL."
+    ;;
+  rotate-cert)
+    [[ $# -eq 2 ]] || die "Usage: ./canary.sh rotate-cert <cert-file> <key-file>"
+    require_config
+    command -v openssl >/dev/null 2>&1 || die "openssl is required."
+    CERT_FILE="$1"
+    KEY_FILE="$2"
+    [[ -f "$CERT_FILE" ]] || die "Certificate file not found: $CERT_FILE"
+    [[ -f "$KEY_FILE" ]] || die "Key file not found: $KEY_FILE"
+    PUBLIC_URL="$(json_get publicUrl)"
+    SITE_HOST="$("$PYTHON_BIN" - "$PUBLIC_URL" <<'PY'
+import sys
+from urllib.parse import urlparse
+print(urlparse(sys.argv[1]).hostname)
+PY
+)"
+    cert_pub="$(openssl x509 -in "$CERT_FILE" -noout -pubkey 2>/dev/null)" || die "Invalid PEM certificate: $CERT_FILE"
+    key_pub="$(openssl pkey -in "$KEY_FILE" -pubout -passin pass: 2>/dev/null)" || die "Invalid or encrypted PEM private key: $KEY_FILE"
+    [[ "$cert_pub" == "$key_pub" ]] || die "The supplied certificate and private key do not match."
+    cert_matches_host "$CERT_FILE" "$SITE_HOST" || die "The supplied certificate does not match $SITE_HOST."
+    if ! openssl x509 -in "$CERT_FILE" -noout -checkend 0 >/dev/null 2>&1; then
+      warn "The supplied certificate is expired."
+    elif ! openssl x509 -in "$CERT_FILE" -noout -checkend 2592000 >/dev/null 2>&1; then
+      warn "The supplied certificate expires within 30 days."
+    fi
+    copy_state_file "site.crt" "$CERT_FILE"
+    copy_state_file "site.key" "$KEY_FILE"
+    recreate_service web
+    echo "TLS certificate rotated for $SITE_HOST."
+    ;;
+  restart)
+    require_config
+    command -v docker >/dev/null 2>&1 || die "docker is required."
+    compose_args
+    docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate --wait
+    ;;
+  logs)
+    require_config
+    LINES="${1:-50}"
+    [[ "$LINES" =~ ^[0-9]+$ ]] || die "Line count must be a non-negative integer."
+    command -v docker >/dev/null 2>&1 || die "docker is required."
+    compose_args
+    docker compose "${COMPOSE_ARGS[@]}" logs --tail "$LINES" sensor
+    ;;
+  *)
+    die "Unknown command: $CMD (use --help for usage)"
+    ;;
+esac

@@ -25,8 +25,8 @@ jobs:
 
       - name: Check bash script syntax and lint
         run: |
-          bash -n setup.sh
-          shellcheck setup.sh
+          bash -n setup.sh canary.sh
+          shellcheck setup.sh canary.sh
 
       - name: Check PowerShell script syntax
         shell: pwsh
