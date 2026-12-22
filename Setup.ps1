@@ -10,6 +10,7 @@ param(
     [ValidateRange(1,65535)][int]$Port = 8443,
     [string]$Theme,
     [uri]$PublicUrl,
+    [string[]]$TrustedProxy = @(),
     [string]$CertificateFile,
     [string]$KeyFile
 )
@@ -29,6 +30,9 @@ if ($PublicUrl -and ($PublicUrl.Scheme -notin @('https','http') -or !$PublicUrl.
     throw 'PublicUrl must be an absolute HTTP(S) origin with no path, query, credentials, or fragment.'
 }
 if ($BindAddress.Equals([ipaddress]::Any) -and !$PublicUrl) { throw 'PublicUrl is required when binding all interfaces.' }
+foreach ($cidr in $TrustedProxy) {
+    $null = [System.Net.IPNetwork]::Parse($cidr)
+}
 if ($CertificateFile) {
     $CertificateFile = (Resolve-Path -LiteralPath $CertificateFile).Path
     $KeyFile = (Resolve-Path -LiteralPath $KeyFile).Path
@@ -183,7 +187,11 @@ try {
     Write-SensorFile compose.env "BIND_ADDRESS=$BindAddress`nHTTPS_PORT=$Port`nPROBE_ADDRESS=$probeAddress`nHIMDS_GID=$script:himdsGid`n"
     if ($mode -eq 'arc') {
         if ($Port -eq 3000) { throw 'Port 3000 is reserved for the sensor.' }
+        $trustedBlock = if ($TrustedProxy.Count -gt 0) {
+            (($TrustedProxy | ForEach-Object { "set_real_ip_from $_;" }) -join "`n    ") + "`n    real_ip_header X-Forwarded-For;`n    real_ip_recursive on;"
+        } else { '' }
         $arcNginx = (Get-Content nginx.arc.conf.template -Raw).Replace('__BIND_ADDRESS__', $BindAddress.ToString()).Replace('__PORT__', $Port.ToString()).Replace('__PROBE_ADDRESS__', $probeAddress)
+        if ($trustedBlock) { $arcNginx = $arcNginx.Replace('# __TRUSTED_PROXIES__', $trustedBlock) }
         Write-SensorFile nginx.arc.conf $arcNginx
         $compose = @('compose','-f','compose.arc.yaml','--env-file','.canary/compose.env')
     } else {

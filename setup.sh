@@ -22,6 +22,7 @@ Optional settings:
       --port <1-65535>            HTTPS port (default: 8443)
       --theme <name>              Sign-in theme (default: saved theme or default)
       --public-url <url>          Public HTTP(S) origin advertised in first response
+      --trusted-proxy <cidr>      Allowlisted reverse-proxy CIDR for X-Forwarded-For (repeatable, Arc mode)
       --certificate-file <path>   PEM certificate file (must pair with --key-file)
       --key-file <path>           Unencrypted PEM private key file
   -h, --help                      Show this help message
@@ -54,6 +55,7 @@ PORT="8443"
 THEME=""
 THEME_SET=0
 PUBLIC_URL=""
+TRUSTED_PROXIES=()
 CERT_FILE=""
 KEY_FILE=""
 
@@ -103,6 +105,11 @@ while [[ $# -gt 0 ]]; do
     --public-url)
       [[ $# -ge 2 ]] || die "Missing value for $1"
       PUBLIC_URL="$2"
+      shift 2
+      ;;
+    --trusted-proxy)
+      [[ $# -ge 2 ]] || die "Missing value for $1"
+      TRUSTED_PROXIES+=("$2")
       shift 2
       ;;
     --certificate-file)
@@ -198,6 +205,14 @@ print(f"{u.scheme}://{u.netloc}")
 PY
 )" || die "PublicUrl must be an absolute HTTP(S) origin with no path, query, credentials, or fragment."
 fi
+
+for proxy_cidr in "${TRUSTED_PROXIES[@]:-}"; do
+  [[ -n "$proxy_cidr" ]] || continue
+  "$PYTHON_BIN" - "$proxy_cidr" <<'PY' || die "Invalid --trusted-proxy CIDR: $proxy_cidr"
+import ipaddress, sys
+ipaddress.ip_network(sys.argv[1], strict=False)
+PY
+done
 
 if [[ "$BIND_ADDRESS" == "0.0.0.0" && -z "$PUBLIC_URL" ]]; then
   die "--public-url is required when binding all interfaces (0.0.0.0)."
@@ -550,16 +565,24 @@ if [[ "$MODE" == "arc" ]]; then
   if [[ "$PORT" -eq 3000 ]]; then
     die "Port 3000 is reserved for the sensor."
   fi
-  arc_nginx="$("$PYTHON_BIN" - "$BIND_ADDRESS" "$PORT" "$PROBE_ADDRESS" nginx.arc.conf.template <<'PY'
+  trusted_block=""
+  if [[ ${#TRUSTED_PROXIES[@]} -gt 0 ]]; then
+    trusted_block="$(printf 'set_real_ip_from %s;\n    ' "${TRUSTED_PROXIES[@]}")real_ip_header X-Forwarded-For;
+    real_ip_recursive on;"
+  fi
+  arc_nginx="$("$PYTHON_BIN" - "$BIND_ADDRESS" "$PORT" "$PROBE_ADDRESS" "$trusted_block" nginx.arc.conf.template <<'PY'
 import sys
-bind_addr, port, probe_addr, tpl_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+bind_addr, port, probe_addr, trusted_block, tpl_path = sys.argv[1:6]
 with open(tpl_path, "r", encoding="utf-8") as fh:
     conf = fh.read()
-sys.stdout.write(
+conf = (
     conf.replace("__BIND_ADDRESS__", bind_addr)
         .replace("__PORT__", port)
         .replace("__PROBE_ADDRESS__", probe_addr)
 )
+if trusted_block:
+    conf = conf.replace("# __TRUSTED_PROXIES__", trusted_block)
+sys.stdout.write(conf)
 PY
 )"
   write_sensor_file "nginx.arc.conf" "$arc_nginx"

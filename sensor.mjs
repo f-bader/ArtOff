@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { bindingPage, stopNotice } from './payload.mjs';
@@ -131,6 +131,47 @@ export function isPermanentClientError(status) {
   return /^\d{3}$/.test(status) && Number(status) >= 400 && Number(status) < 500 && !TRANSIENT_STATUSES.has(Number(status));
 }
 
+export function createBurstDeduplicator(windowSeconds = 0, maxEntries = 10000) {
+  const windowMs = Number.isFinite(windowSeconds) && windowSeconds > 0 ? windowSeconds * 1000 : 0;
+  const seen = new Map();
+  let suppressed = 0;
+
+  return {
+    shouldSuppress(sourceIp, intentHash, now = Date.now()) {
+      if (!windowMs) return false;
+      const key = `${sourceIp}|${intentHash}`;
+      const last = seen.get(key);
+      if (last !== undefined && now - last < windowMs) {
+        suppressed++;
+        return true;
+      }
+      if (seen.has(key)) seen.delete(key);
+      seen.set(key, now);
+      while (seen.size > maxEntries) {
+        const oldest = seen.keys().next().value;
+        seen.delete(oldest);
+      }
+      return false;
+    },
+    get suppressed() {
+      return suppressed;
+    },
+    get size() {
+      return seen.size;
+    },
+  };
+}
+
+export function validateOptionalWebhookUrl(value) {
+  if (!value) return null;
+  if (typeof value !== 'string') throw new Error('Invalid webhook URL');
+  const parsed = new URL(value);
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('Invalid webhook URL');
+  }
+  return parsed.href;
+}
+
 export function shouldInvalidateToken(stage, reason) {
   return stage === 'token' || reason === '401' || reason === '403';
 }
@@ -208,6 +249,39 @@ function start() {
   const campaign = typeof config.campaign === 'string'
     ? config.campaign.normalize('NFKC').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 64)
     : '';
+  const dedupWindowSeconds = Number(config.dedupWindowSeconds || 0);
+  if (!Number.isFinite(dedupWindowSeconds) || dedupWindowSeconds < 0 || dedupWindowSeconds > 86400) {
+    throw new Error('Invalid dedupWindowSeconds configuration');
+  }
+  const deduplicator = createBurstDeduplicator(dedupWindowSeconds);
+  const webhookUrl = validateOptionalWebhookUrl(config.webhookUrl);
+  const jsonlPath = config.jsonlPath
+    ? (typeof config.jsonlPath === 'string' && isAbsolute(config.jsonlPath) ? config.jsonlPath : (() => { throw new Error('Invalid jsonlPath configuration'); })())
+    : null;
+
+  function forwardToSinks(event) {
+    if (jsonlPath) {
+      try {
+        appendFileSync(jsonlPath, JSON.stringify(event) + '\n', { encoding: 'utf8', mode: 0o600 });
+      } catch (error) {
+        console.error(JSON.stringify({ jsonlSinkFailed: classifyError(error) }));
+      }
+    }
+    if (webhookUrl) {
+      fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(event),
+        signal: AbortSignal.timeout(5000),
+        redirect: 'error',
+      }).then(async response => {
+        await response.body?.cancel();
+        if (!response.ok) console.error(JSON.stringify({ webhookSinkFailed: String(response.status) }));
+      }).catch(error => {
+        console.error(JSON.stringify({ webhookSinkFailed: classifyError(error) }));
+      });
+    }
+  }
 
   function record(type, ip = '', method = '', summary = '', meta = {}) {
     const event = {
@@ -219,6 +293,10 @@ function start() {
       UserAgent: meta.userAgent ? sanitizeUserAgent(meta.userAgent) : '',
       Campaign: campaign,
     };
+    if (type === 'IntentCallback' && deduplicator.shouldSuppress(ip, event.IntentHash)) {
+      console.log(JSON.stringify({ dedupSuppressed: true, count: deduplicator.suppressed }));
+      return event.EventId;
+    }
     if (config.mode === 'local') {
       console.log(JSON.stringify({ ...event, IntentSummary: undefined }));
     } else {
@@ -227,6 +305,7 @@ function start() {
       pending++;
       if (!draining && delay === BASE_RETRY_MS) scheduleDrain(0);
     }
+    forwardToSinks(event);
     return event.EventId;
   }
 

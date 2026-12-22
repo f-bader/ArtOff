@@ -6,6 +6,7 @@ events { worker_connections 512; }
 http {
     access_log off;
     server_tokens off;
+    # __TRUSTED_PROXIES__
     client_body_temp_path /tmp/body;
     proxy_temp_path /tmp/proxy;
     fastcgi_temp_path /tmp/fastcgi;

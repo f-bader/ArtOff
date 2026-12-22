@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { bindingPage } from './payload.mjs';
 import {
   classifyError,
+  createBurstDeduplicator,
   deliverWithIsolation,
   discoveryResponse,
   intentFields,
@@ -11,6 +12,7 @@ import {
   sanitizePath,
   sanitizeUserAgent,
   shouldInvalidateToken,
+  validateOptionalWebhookUrl,
 } from './sensor.mjs';
 import { renderTheme, themeNames } from './themes.mjs';
 
@@ -210,4 +212,26 @@ test('sanitizePath, sanitizeUserAgent, and discoveryResponse handle inputs safel
   assert.equal(security.contentType, 'text/plain; charset=utf-8');
   assert.match(security.body, /Contact: https:\/\/canary\.example\.com\//);
   assert.equal(discoveryResponse('/other', 'https://canary.example.com'), null);
+});
+
+test('burst deduplicator and optional webhook URL validation', () => {
+  const disabled = createBurstDeduplicator(0);
+  assert.equal(disabled.shouldSuppress('1.2.3.4', 'hash1', 1000), false);
+  assert.equal(disabled.shouldSuppress('1.2.3.4', 'hash1', 1001), false);
+
+  const dedup = createBurstDeduplicator(60, 2);
+  assert.equal(dedup.shouldSuppress('1.2.3.4', 'h1', 0), false);
+  assert.equal(dedup.shouldSuppress('1.2.3.4', 'h1', 30000), true);
+  assert.equal(dedup.suppressed, 1);
+  assert.equal(dedup.shouldSuppress('1.2.3.4', 'h1', 61000), false);
+  assert.equal(dedup.shouldSuppress('5.6.7.8', 'h2', 62000), false);
+  assert.equal(dedup.shouldSuppress('9.9.9.9', 'h3', 63000), false);
+  assert.equal(dedup.size, 2);
+  // Oldest entry (1.2.3.4|h1) was evicted, so it is no longer suppressed.
+  assert.equal(dedup.shouldSuppress('1.2.3.4', 'h1', 64000), false);
+
+  assert.equal(validateOptionalWebhookUrl(undefined), null);
+  assert.equal(validateOptionalWebhookUrl('https://siem.example.com/hook'), 'https://siem.example.com/hook');
+  assert.throws(() => validateOptionalWebhookUrl('ftp://siem.example.com/hook'), /Invalid webhook URL/);
+  assert.throws(() => validateOptionalWebhookUrl('https://user:pass@siem.example.com/hook'), /Invalid webhook URL/);
 });

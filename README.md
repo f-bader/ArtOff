@@ -186,6 +186,8 @@ Setup reuses the installed certificate while it matches `PublicUrl`. If the URL 
 
 The sensor logs the IP address of its direct network peer. A reverse proxy or NAT can change that address. Check the observed source IP before you use it in an investigation.
 
+On Azure Arc Linux, you can pass one or more `--trusted-proxy <cidr>` flags (or `-TrustedProxy` in PowerShell) to extract `X-Forwarded-For` from explicitly allowlisted proxies via NGINX `set_real_ip_from`. Optional `.canary/config.json` keys `jsonlPath` (absolute file path), `webhookUrl` (HTTP/HTTPS URL without embedded credentials), and `dedupWindowSeconds` (`0`–`86400` to suppress duplicate `(SourceIP, IntentHash)` callbacks) are also supported.
+
 ## Confirm a Sentinel alert
 
 The setup visit checks ingestion. It does not create an intent alert. The next request calls the intent endpoint and can create a **real Sentinel incident**.
