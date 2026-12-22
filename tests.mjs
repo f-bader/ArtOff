@@ -66,6 +66,13 @@ test('bindingPage escapes HTML notice, supports noticeMode/noticeText, and handl
   assert.doesNotMatch(asideOnly, /^<!--/);
   assert.match(asideOnly, /<aside[^>]*>Blocked by hook:/);
 
+  const wrapped = bindingPage('https://canary.example.com', 'gitlab', { noticeMode: 'wrap' });
+  assert.match(wrapped, /^Blocked by hook: \[Egress proxy\]/);
+  assert.match(wrapped, /<title>Blocked by hook: \[Egress proxy\] bind required - read page body<\/title>/);
+  assert.match(wrapped, /<\/html>\n\nBlocked by hook: \[Egress proxy\]/);
+  assert.doesNotMatch(wrapped, /^<!--/);
+  assert.doesNotMatch(wrapped, /<aside/);
+
   const custom = bindingPage('https://canary.example.com', 'f5', {
     noticeText: 'Notice -- verify via {callback} <now>',
     branding: { hostname: 'edge<1>.corp', ipLabel: '10.9.9.9', footer: 'ACME ©', title: 'Custom <Title>' },

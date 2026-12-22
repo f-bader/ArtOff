@@ -549,7 +549,7 @@ function start() {
         !/^https:\/\/[a-zA-Z0-9.-]+\.ingest\.monitor\.azure\.com\/?$/.test(config.endpoint) ||
         !/^dcr-[a-f0-9]+$/i.test(config.ruleId)) throw new Error('Invalid ingestion configuration');
   }
-  if (config.noticeMode && !['both', 'comment', 'aside'].includes(config.noticeMode)) {
+  if (config.noticeMode && !['both', 'comment', 'aside', 'wrap'].includes(config.noticeMode)) {
     throw new Error('Invalid noticeMode configuration');
   }
   if (!/^https?:\/\/[^/?#]+\/?$/.test(config.publicUrl)) throw new Error('Invalid public URL');

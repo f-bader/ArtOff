@@ -14,7 +14,7 @@ Usage: ./canary.sh [--no-recreate] <command> [args]
 Commands:
   status                          Show config summary, cert expiry, and container state
   set-theme <name>                Validate and switch theme, then recreate sensor
-  set-notice-mode <mode>          Set noticeMode (both, comment, aside), then recreate sensor
+  set-notice-mode <mode>          Set noticeMode (both, comment, aside, wrap), then recreate sensor
   rotate-cert <cert> <key>        Verify and install new TLS cert/key, then recreate web
   restart                         Force-recreate containers using the active compose mode
   logs [lines]                    Show recent sensor logs (default: 50)
@@ -210,12 +210,12 @@ PY
     echo "Theme set to $THEME."
     ;;
   set-notice-mode)
-    [[ $# -eq 1 ]] || die "Usage: ./canary.sh set-notice-mode <both|comment|aside>"
+    [[ $# -eq 1 ]] || die "Usage: ./canary.sh set-notice-mode <both|comment|aside|wrap>"
     require_config
     MODE_VAL="$1"
     case "$MODE_VAL" in
-      both|comment|aside) ;;
-      *) die "Invalid notice mode: $MODE_VAL (expected: both, comment, or aside)" ;;
+      both|comment|aside|wrap) ;;
+      *) die "Invalid notice mode: $MODE_VAL (expected: both, comment, aside, or wrap)" ;;
     esac
     json_set_str "noticeMode" "$MODE_VAL"
     recreate_service sensor

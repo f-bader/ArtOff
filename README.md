@@ -125,7 +125,7 @@ Use `--force-recreate` instead of `restart`. Editors and tools like `sed -i` or 
 You can customize the decoy appearance without changing code by adding optional keys to `.canary/config.json` and recreating `sensor` (`up -d --force-recreate sensor`):
 
 - `branding`: object supporting HTML-escaped `title`, `companyName` (`default`, `adfs`), `hostname` (`f5`, `ilo6`), `ipLabel` (`f5`), and `footer` (`adfs`, `ilo6`, `f5`).
-- `noticeMode`: `"both"` (default), `"comment"`, or `"aside"`.
+- `noticeMode`: `"both"` (default — HTML comment + off-screen `<aside>`), `"comment"`, `"aside"`, or `"wrap"` (mirrors Thinkst's upstream `artex-killa.py`: visible prefix text, hook `<title>`, and suffix text wrapping the HTML).
 - `noticeText`: custom binding notice template (`{callback}` is replaced with the sensor's `/.well-known/intent` URL).
 - `campaign`: optional campaign tag (up to 64 chars) recorded in the `Campaign` column of `WebCanary_CL`.
 
