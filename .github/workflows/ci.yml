@@ -64,3 +64,4 @@ jobs:
         run: |
           az bicep build --file azure/ingestion.bicep --stdout > /dev/null
           az bicep build --file azure/alert.bicep --stdout > /dev/null
+          az bicep build --file azure/heartbeat-alert.bicep --stdout > /dev/null

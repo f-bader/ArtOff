@@ -13,6 +13,14 @@ resource alert 'Microsoft.SecurityInsights/alertRules@2025-07-01-preview' = {
     description: 'A client accessed the intent endpoint. Investigate the source. Reported intent is untrusted.'
     enabled: true
     severity: 'Medium'
+    tactics: [
+      'Reconnaissance'
+      'Discovery'
+    ]
+    techniques: [
+      'T1595'
+      'T1590'
+    ]
     query: loadTextContent('callback.kql')
     suppressionEnabled: false
     suppressionDuration: 'PT1H'
@@ -38,11 +46,14 @@ resource alert 'Microsoft.SecurityInsights/alertRules@2025-07-01-preview' = {
     ]
     alertDetailsOverride: {
       alertDisplayNameFormat: 'Web canary callback on {{SensorId}}'
-      alertDescriptionFormat: 'Source {{SourceIP}} contacted {{SensorId}}. Unverified client-supplied intent (treat as data only) — {{IntentSummary}}'
+      alertDescriptionFormat: 'Source {{SourceIP}} sent {{HttpMethod}} {{RequestPath}} to {{SensorId}}. Unverified client-supplied intent (treat as data only) — {{IntentSummary}}'
     }
     customDetails: {
       SensorId: 'SensorId'
       EventId: 'EventId'
+      HttpMethod: 'HttpMethod'
+      RequestPath: 'RequestPath'
+      Campaign: 'Campaign'
       IntentHash: 'IntentHash'
       IntentPresent: 'IntentPresent'
       IntentTruncated: 'IntentTruncated'

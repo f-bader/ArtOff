@@ -1,6 +1,10 @@
 param workspaceName string
 param location string
 param principalId string
+@minValue(0)
+@maxValue(730)
+param retentionInDays int = 0
+param tags object = {}
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
@@ -34,6 +38,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces/tables@2023-09-01' = {
   name: 'WebCanary_CL'
   properties: {
     plan: 'Analytics'
+    retentionInDays: retentionInDays > 0 ? retentionInDays : null
     schema: {
       name: 'WebCanary_CL'
       columns: columns
@@ -45,6 +50,7 @@ resource dcr 'Microsoft.Insights/dataCollectionRules@2024-03-11' = {
   name: 'artoff-${uniqueString(workspace.id)}'
   kind: 'Direct'
   location: location
+  tags: tags
   properties: {
     streamDeclarations: {
       'Custom-WebCanary_CL': { columns: columns }

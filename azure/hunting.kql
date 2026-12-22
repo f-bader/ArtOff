@@ -1,0 +1,37 @@
+// ArtOff Web Canary hunting queries
+// Run individual queries in Microsoft Sentinel Logs or Defender Advanced Hunting.
+
+// 1. Sensor activity overview (last 7 days)
+WebCanary_CL
+| where TimeGenerated > ago(7d) and EventType != "Heartbeat"
+| summarize
+    Visits = countif(EventType == "Visit"),
+    FormSubmissions = countif(FormSubmitted == true),
+    IntentCallbacks = countif(EventType == "IntentCallback"),
+    UniqueSourceIPs = dcount(SourceIP),
+    Campaigns = make_set_if(Campaign, isnotempty(Campaign))
+    by SensorId
+| extend CallbackRatePct = iff(Visits > 0, round(100.0 * IntentCallbacks / Visits, 2), 0.0)
+| order by IntentCallbacks desc, Visits desc
+
+// 2. Deduplicated intent callbacks with context (last 7 days)
+WebCanary_CL
+| where TimeGenerated > ago(7d) and EventType == "IntentCallback"
+| summarize arg_min(TimeGenerated, *) by EventId
+| project TimeGenerated, SensorId, SourceIP, HttpMethod, RequestPath, UserAgent, Campaign, IntentPresent, IntentTruncated, IntentHash, IntentSummary
+| order by TimeGenerated desc
+
+// 3. Top probed paths and user agents (last 7 days)
+WebCanary_CL
+| where TimeGenerated > ago(7d) and EventType == "Visit"
+| summarize Hits = count(), UniqueIPs = dcount(SourceIP), Posts = countif(FormSubmitted == true) by RequestPath, UserAgent
+| order by Hits desc
+| take 50
+
+// 4. Sensor heartbeat health (last 24 hours)
+WebCanary_CL
+| where TimeGenerated > ago(24h) and EventType == "Heartbeat"
+| summarize LastHeartbeat = max(TimeGenerated), Heartbeats24h = count() by SensorId
+| extend MinutesSinceLast = datetime_diff("minute", now(), LastHeartbeat)
+| extend Health = iff(MinutesSinceLast > 30, "Stale", "Healthy")
+| order by MinutesSinceLast desc

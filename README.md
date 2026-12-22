@@ -188,6 +188,18 @@ If you changed the listener address or port, change the URI. Use harmless text f
 
 In the Microsoft Defender portal, find an alert named `Web canary callback on <sensor ID>`. Match its `EventId` to the response header. The alert description should show the source IP and `Scheduled canary test`.
 
+To also alert when a sensor stops sending heartbeats, deploy the optional dead-man's-switch rule:
+
+```bash
+az deployment group create \
+  --resource-group 'rg-security' \
+  --name artoff-heartbeat-alert \
+  --template-file azure/heartbeat-alert.bicep \
+  --parameters workspaceName='law-sentinel' staleMinutes=30
+```
+
+Starter hunting queries covering activity overviews, deduplicated callbacks, top probed paths/user agents, and heartbeat health are in [azure/hunting.kql](azure/hunting.kql).
+
 ## How Azure authentication works
 
 The Docker host has a system-assigned managed identity. Setup grants that identity the **Monitoring Metrics Publisher** role on this project's data collection rule.
