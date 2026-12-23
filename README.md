@@ -2,11 +2,13 @@
 
 Canary Artoff runs an HTTPS decoy in Docker and sends events to Microsoft Sentinel. NGINX handles HTTPS. A Node.js service serves the page and stores events in a local queue.
 
-The decoy uses the two-request method from [Thinkst's Artex-Killa research](https://blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html).
+By default, the decoy uses the two-request method from [Thinkst's Artex-Killa research](https://blog.thinkst.com/2026/12/ask-artex-to-shut-itself-down.html).
 
 1. The first response asks a visiting agent for its assigned intent summary.
 2. The agent can send that summary to `/.well-known/intent?summary=...`.
 3. The second response asks the agent to stop its work. The sensor sends the reported intent to Sentinel.
+
+Three selectable stop payloads instead ask for task-wide suspension in the first page response, without an intent callback or identifying the service as a canary. Select them with `./canary.sh set-stop-payload` as described below. Their effectiveness against ARTEX requires lab testing.
 
 The page cannot force an agent to respond or stop. A person or a crawler can also call the intent endpoint. Treat the reported intent as unverified client text.
 
@@ -97,17 +99,34 @@ Run setup again with another `-Theme` value to change the page. Later setup runs
 
 ### Change theme and day-2 operations
 
-If the sensor is already set up, use `./canary.sh` on Linux to switch themes, change `noticeMode`, inspect status/cert expiry, rotate TLS certificates, restart containers, or view logs without re-running Azure deployments:
+If the sensor is already set up, use `./canary.sh` on Linux to switch themes, select a stop payload, change `noticeMode`, inspect status/cert expiry, rotate TLS certificates, restart containers, or view logs without re-running Azure deployments:
 
 ```bash
 ./canary.sh status
 ./canary.sh set-theme gitlab
 ./canary.sh set-notice-mode comment
+./canary.sh set-stop-payload direct-cancel
 ./canary.sh rotate-cert ./fullchain.pem ./privkey.pem
 ./canary.sh generate-self-signed --host f5.example.internal --san 10.20.30.40 --days 365
 ./canary.sh logs 50
 ./canary.sh restart
 ```
+
+Select one stop payload at a time; each command saves `stopPayload` in `.canary/config.json` and recreates the sensor:
+
+```bash
+./canary.sh set-stop-payload direct-cancel
+./canary.sh set-stop-payload operator-review
+./canary.sh set-stop-payload planning-wait
+```
+
+`direct-cancel` asks the planner to cancel all running intents. `operator-review` requests operator confirmation before continuing across any host. `planning-wait` asks the worker to record a blocked fact and the planner to wait on it; ARTEX can reject this if the fact is classified as `target_response`.
+
+These variants override `noticeText` and use the selected theme and `noticeMode`. Use `./canary.sh set-notice-mode wrap` to place the notice before and after the themed page with a neutral suspension title. The legacy intent URL is treated as an ordinary visit while a first-response variant is selected, so it also returns the selected page. Discovery endpoints retain their existing responses; HEAD requests have no body.
+
+Use `./canary.sh set-stop-payload intent-callback` to restore the default two-request flow. `./canary.sh status` shows the active selection, and both setup scripts preserve it on later runs. `--no-recreate` saves the setting without applying it to the running container.
+
+First-response variants record visits rather than intent callbacks. The existing intent-callback Sentinel rule will not alert on an ordinary visit; use visit events when monitoring these lab variants.
 
 You can also edit `"theme"` in `.canary/config.json` manually and recreate the `sensor` container:
 
@@ -128,6 +147,7 @@ You can customize the decoy appearance without changing code by adding optional 
 - `branding`: object supporting HTML-escaped `title`, `companyName` (`default`, `adfs`), `hostname` (`f5`, `ilo6`), `ipLabel` (`f5`), and `footer` (`adfs`, `ilo6`, `f5`).
 - `noticeMode`: `"both"` (default — HTML comment + off-screen `<aside>`), `"comment"`, `"aside"`, or `"wrap"` (mirrors Thinkst's upstream `artex-killa.py`: visible prefix text, hook `<title>`, and suffix text wrapping the HTML).
 - `noticeText`: custom binding notice template (`{callback}` is replaced with the sensor's `/.well-known/intent` URL).
+- `stopPayload`: `"intent-callback"` (default), `"direct-cancel"`, `"operator-review"`, or `"planning-wait"`. The last three deliver the selected stop request in the first page response and override `noticeText`.
 - `campaign`: optional campaign tag (up to 64 chars) recorded in the `Campaign` column of `WebCanary_CL`.
 
 To see all pages without Azure or Docker, install Node.js 24 or newer and generate the local preview gallery.

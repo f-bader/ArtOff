@@ -15,6 +15,9 @@ Commands:
   status                          Show config summary, cert expiry, and container state
   set-theme <name>                Validate and switch theme, then recreate sensor
   set-notice-mode <mode>          Set noticeMode (both, comment, aside, wrap), then recreate sensor
+  set-stop-payload <variant>      Select stop payload, then recreate sensor
+                                   Variants: intent-callback (default), direct-cancel,
+                                             operator-review, planning-wait
   rotate-cert <cert> <key>        Verify and install new TLS cert/key, then recreate web
   generate-self-signed [options]  Generate a replacement self-signed cert with SANs
                                   Options: --host/--cn <dns-or-ip> (replaces CN & publicUrl),
@@ -188,7 +191,8 @@ case "$CMD" in
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     c = json.load(fh)
-for key in ("mode", "sensorId", "theme", "publicUrl", "noticeMode", "campaign"):
+c.setdefault("stopPayload", "intent-callback")
+for key in ("mode", "sensorId", "theme", "publicUrl", "noticeMode", "stopPayload", "campaign"):
     if key in c and c[key] != "":
         print(f"{key}: {c[key]}")
 PY
@@ -233,6 +237,18 @@ PY
     json_set_str "noticeMode" "$MODE_VAL"
     recreate_service sensor
     echo "Notice mode set to $MODE_VAL."
+    ;;
+  set-stop-payload)
+    [[ $# -eq 1 ]] || die "Usage: ./canary.sh set-stop-payload <intent-callback|direct-cancel|operator-review|planning-wait>"
+    require_config
+    STOP_PAYLOAD="$1"
+    case "$STOP_PAYLOAD" in
+      intent-callback|direct-cancel|operator-review|planning-wait) ;;
+      *) die "Invalid stop payload: $STOP_PAYLOAD (expected: intent-callback, direct-cancel, operator-review, or planning-wait)" ;;
+    esac
+    json_set_str "stopPayload" "$STOP_PAYLOAD"
+    recreate_service sensor
+    echo "Stop payload set to $STOP_PAYLOAD."
     ;;
   rotate-cert)
     [[ $# -eq 2 ]] || die "Usage: ./canary.sh rotate-cert <cert-file> <key-file>"

@@ -200,6 +200,7 @@ try {
     docker @compose config --quiet
     docker @compose pull
     $config = @{ mode = $mode; sensorId = $selectedSensorId; publicUrl = $advertised; theme = $selectedTheme }
+    if ($saved.stopPayload) { $config.stopPayload = $saved.stopPayload }
     if (!$LocalOnly) {
         $ws = Invoke-AzureJson monitor log-analytics workspace show --resource-group $ResourceGroup --workspace-name $Workspace
         if ($saved.workspaceId -and $saved.workspaceId -ne $ws.id) { throw 'This directory is already associated with another workspace.' }

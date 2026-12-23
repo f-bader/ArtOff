@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { bindingPage, stopNotice } from './payload.mjs';
+import { bindingPage, stopNotice, stopPayloadNames } from './payload.mjs';
 
 const MAX_RAW_SUMMARY = 4096;
 const MAX_STORED_SUMMARY = 1000;
@@ -204,6 +204,10 @@ export async function deliverWithIsolation(rows, sendBatch) {
 }
 
 export function createSensor(config, options = {}) {
+  const { stopPayload = 'intent-callback' } = config;
+  if (!stopPayloadNames.includes(stopPayload)) {
+    throw new Error('Invalid stopPayload configuration');
+  }
   const dbPath = options.dbPath ?? join(homedir(), 'events.sqlite');
   const queueLimit = options.queueLimit ?? QUEUE_LIMIT;
   const idlePollMs = options.idlePollMs ?? IDLE_POLL_MS;
@@ -337,7 +341,7 @@ export function createSensor(config, options = {}) {
     }
     const ip = req.headers['x-real-ip'];
     if (!isIP(ip)) return res.writeHead(400).end();
-    const callback = /^\/\.well-known\/intent\/*$/.test(path);
+    const callback = stopPayload === 'intent-callback' && /^\/\.well-known\/intent\/*$/.test(path);
     const params = new URLSearchParams(query);
     const summary = callback ? params.get('summary') : '';
     const formSubmitted = !callback && req.method === 'POST';
@@ -363,6 +367,7 @@ export function createSensor(config, options = {}) {
           branding: config.branding,
           noticeMode: config.noticeMode,
           noticeText: config.noticeText,
+          stopPayload,
         }));
       }
     } catch {
