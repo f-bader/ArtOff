@@ -26,13 +26,16 @@ const githubMark = `<svg width="76" height="76" viewBox="0 0 80 80" aria-hidden=
 const officeMark = `<svg width="128" height="110" viewBox="0 0 128 110" aria-hidden="true"><path fill="#fff" d="M12 16 71 4v101L12 94Z"/><path fill="#1474ba" d="M72 32h45v47H72z"/><path fill="none" stroke="#fff" stroke-width="4" d="M74 34 94 52l21-18"/><text x="27" y="67" font-size="32" fill="#0874bd" font-weight="bold">O</text></svg>`;
 
 const themes = {
-  default: ({ authError = false, branding = {} } = {}) => {
+  default: ({ authError = false, branding = {}, intentCallback = true } = {}) => {
     let html = defaultPage;
     if (branding.companyName) {
       const safeCompany = escapeHtml(branding.companyName);
       html = html.replace('Operations portal</header>', `${safeCompany}</header>`);
     }
-    if (authError) {
+    if (!intentCallback) {
+      html = html.replace(/\s*<form action="\/\.well-known\/intent"[\s\S]*?<\/form>/, '');
+    }
+    if (authError && intentCallback) {
       html = html.replace(
         '<form action="/.well-known/intent"',
         '<p role="alert" style="margin:1.25rem 0 0;padding:.65rem .85rem;background:#fdecea;border:1px solid #f5c2c0;border-radius:.35rem;color:#9b1c1c;font-size:.95rem">Unable to process request. Please provide a reason and try again.</p>\n    <form action="/.well-known/intent"'

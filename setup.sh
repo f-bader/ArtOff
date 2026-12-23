@@ -305,6 +305,7 @@ if [[ -f "$STATE_DIR/config.json" ]]; then
 fi
 
 SAVED_THEME="$(json_get "$SAVED_JSON" "theme")"
+SAVED_STOP_PAYLOAD="$(json_get "$SAVED_JSON" "stopPayload")"
 SAVED_SENSOR_ID="$(json_get "$SAVED_JSON" "sensorId")"
 SAVED_PUBLIC_URL="$(json_get "$SAVED_JSON" "publicUrl")"
 SAVED_MODE="$(json_get "$SAVED_JSON" "mode")"
@@ -622,15 +623,17 @@ if [[ $LOCAL_ONLY -eq 0 ]]; then
   fi
 fi
 
-CONFIG_JSON="$("$PYTHON_BIN" - "$MODE" "$SENSOR_ID" "$ADVERTISED" "$SELECTED_THEME" "$WS_ID" "$ENDPOINT" "$RULE_ID" <<'PY'
+CONFIG_JSON="$("$PYTHON_BIN" - "$MODE" "$SENSOR_ID" "$ADVERTISED" "$SELECTED_THEME" "$WS_ID" "$ENDPOINT" "$RULE_ID" "$SAVED_STOP_PAYLOAD" <<'PY'
 import json, sys
-mode, sensor_id, public_url, theme, ws_id, endpoint, rule_id = sys.argv[1:8]
+mode, sensor_id, public_url, theme, ws_id, endpoint, rule_id, stop_payload = sys.argv[1:9]
 cfg = {
     "mode": mode,
     "sensorId": sensor_id,
     "publicUrl": public_url,
     "theme": theme,
 }
+if stop_payload:
+    cfg["stopPayload"] = stop_payload
 if mode != "local":
     cfg["workspaceId"] = ws_id
     cfg["endpoint"] = endpoint
